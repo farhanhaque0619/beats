@@ -58,8 +58,10 @@ final class EnergySampler {
     /// its shell, so the chain can be followed past them.
     private var parents: [pid_t: pid_t] = [:]
     /// Processor time of processes that have gone, already counted while they ran, that the
-    /// process inheriting it hasn't shown yet. Kept for one more reading.
-    private var carriedDebts: [pid_t: UInt64] = [:]
+    /// process inheriting it hasn't shown yet. A process can collect a finished child's time
+    /// some while after the child exits, so each is kept for a couple of minutes.
+    private var carriedDebts: [pid_t: (time: UInt64, deadline: UInt64)] = [:]
+    private static let debtLifetime: TimeInterval = 120
     private var previousTicks: UInt64 = 0
     private let ticksToSeconds: Double = {
         var timebase = mach_timebase_info_data_t()
@@ -101,7 +103,12 @@ final class EnergySampler {
     /// Records who started each new process, and who started those in turn, then forgets
     /// processes that have gone.
     private func noteParents(of counters: [pid_t: Counters]) {
-        for (pid, counter) in counters where previous[pid]?.start != counter.start {
+        for (pid, counter) in counters {
+            // New processes, and ones whose parent has gone: those get adopted by the
+            // system, and their time no longer goes where it would have.
+            let isNew = previous[pid]?.start != counter.start
+            let isOrphaned = parents[pid].map { $0 > 1 && counters[$0] == nil } ?? true
+            guard isNew || isOrphaned else { continue }
             var ancestor = ProcessCatalog.parent(of: pid)
             parents[pid] = ancestor
             var hops = 0
@@ -155,7 +162,11 @@ final class EnergySampler {
         members.sort { $0.depth != $1.depth ? $0.depth < $1.depth : $0.pid < $1.pid }
         let ids = Set(members.map(\.pid))
         var shells: [pid_t] = []
-        for member in members where !ids.contains(ProcessCatalog.parent(of: member.pid)) {
+        for member in members {
+            let parent = ProcessCatalog.parent(of: member.pid)
+            guard !ids.contains(parent) else { continue }
+            // Started by tmux or screen directly, with no shell in between.
+            if Self.isMultiplexer(parent) { return nil }
             guard let shell = Self.waitingShell(of: member.pid), !ids.contains(shell.pid) else { continue }
             if shell.isInMultiplexer { return nil }
             if !shells.contains(shell.pid) { shells.append(shell.pid) }
@@ -176,8 +187,13 @@ final class EnergySampler {
         let parent = pid_t(job.pbi_ppid)
         guard parent > 1, shellNames.contains(ProcessCatalog.shortName(of: parent)),
               let shell = details(parent), shell.pbi_pgid != job.pbi_pgid else { return nil }
-        let host = ProcessCatalog.shortName(of: pid_t(shell.pbi_ppid)).lowercased()
-        return (parent, multiplexerNames.contains { host.hasPrefix($0) })
+        return (parent, isMultiplexer(pid_t(shell.pbi_ppid)))
+    }
+
+    private static func isMultiplexer(_ pid: pid_t) -> Bool {
+        guard pid > 1 else { return false }
+        let name = ProcessCatalog.shortName(of: pid).lowercased()
+        return multiplexerNames.contains { name.hasPrefix($0) }
     }
 
     private static func details(_ pid: pid_t) -> proc_bsdinfo? {
@@ -290,25 +306,27 @@ final class EnergySampler {
             guard ancestor > 1, after[ancestor] != nil else { continue }
             alreadyCounted[ancestor, default: 0] &+= old.processorTime &+ old.finishedTime
         }
-        // A process can be gone a moment before its time shows up on whatever inherits it,
-        // so what couldn't be matched last time is tried once more.
-        var debts = alreadyCounted
-        for (pid, time) in carriedDebts { debts[pid, default: 0] &+= time }
+        // A process can be gone some while before its time shows up on whatever inherits
+        // it, so what hasn't been matched yet is kept and tried again on later readings.
+        let deadline = now &+ UInt64(Self.debtLifetime / ticksToSeconds)
+        var debts = carriedDebts.filter { $0.value.deadline > now }
+        for (pid, time) in alreadyCounted {
+            debts[pid] = ((debts[pid]?.time ?? 0) &+ time, deadline)
+        }
         var unseen: [(pid: pid_t, start: UInt64, time: UInt64)] = []
         var unseenTotal: UInt64 = 0
         for (pid, gained) in finished {
-            let counted = debts[pid] ?? 0
-            guard gained > counted, let counter = after[pid] else { continue }
-            unseen.append((pid, counter.start, gained - counted))
-            unseenTotal &+= gained - counted
+            let owed = debts[pid]?.time ?? 0
+            if owed >= gained {
+                debts[pid]?.time = owed - gained
+            } else {
+                debts[pid] = nil
+                guard let counter = after[pid] else { continue }
+                unseen.append((pid, counter.start, gained - owed))
+                unseenTotal &+= gained - owed
+            }
         }
-        var leftover: [pid_t: UInt64] = [:]
-        for (pid, time) in alreadyCounted {
-            let owed = debts[pid] ?? 0
-            let gained = finished[pid] ?? 0
-            if owed > gained { leftover[pid] = min(owed - gained, time) }
-        }
-        carriedDebts = leftover
+        carriedDebts = debts.filter { $0.value.time > 0 }
 
         if unseenTotal > 0 {
             // It can't be more than every core busy for the whole interval, less the work

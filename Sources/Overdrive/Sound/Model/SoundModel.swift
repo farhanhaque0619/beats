@@ -572,11 +572,12 @@ final class SoundModel: ObservableObject {
             // when that changes. So stay asleep unless resting no longer applies.
             if restsWhenQuiet, !forceRestart, !hasQuietenedApp {
                 engineStatus = .resting(deviceName: statusName)
+                // Every time, because a device that reconnects comes back as a new object.
+                watchForSound(on: group)
                 let uids = group.map(\.uid)
                 if uids != restingDeviceUIDs {
-                    // A different output: listen to it, and make sure nothing is already using it.
+                    // A different output: make sure nothing is already using it.
                     restingDeviceUIDs = uids
-                    watchForSound(on: group)
                     confirmQuiet(checkingAfter: [0.1, 3])
                 }
                 return
@@ -714,7 +715,18 @@ final class SoundModel: ObservableObject {
         if case .failed = engineStatus, !isResting {
             // The last start failed. If something is playing now it's worth another go, but
             // not straight away: a failed start can itself make the device report a change.
-            if Date().timeIntervalSince(lastStartFailure) > 5, HAL.isAnyOtherProcessPlaying() { applyEngineState() }
+            guard Date().timeIntervalSince(lastStartFailure) > 5 else { return }
+            if HAL.isAnyOtherProcessPlaying() {
+                applyEngineState()
+                return
+            }
+            // An app can take a moment to show as playing after the device starts.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(0.6))
+                guard let self, !self.isResting, !self.engine.isRunning, case .failed = self.engineStatus,
+                      Date().timeIntervalSince(self.lastStartFailure) > 5, HAL.isAnyOtherProcessPlaying() else { return }
+                self.applyEngineState()
+            }
             return
         }
         guard isResting else { return }

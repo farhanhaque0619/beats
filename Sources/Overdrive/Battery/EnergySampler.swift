@@ -53,8 +53,13 @@ final class EnergySampler {
 
     private let catalog = ProcessCatalog()
     private var previous: [pid_t: Counters] = [:]
-    /// Who started each process, noted when the process is first seen.
+    /// Who started each process, noted when the process is first seen. It includes the
+    /// system-owned processes in between, like the `login` that sits between a terminal and
+    /// its shell, so the chain can be followed past them.
     private var parents: [pid_t: pid_t] = [:]
+    /// Processor time of processes that have gone, already counted while they ran, that the
+    /// process inheriting it hasn't shown yet. Kept for one more reading.
+    private var carriedDebts: [pid_t: UInt64] = [:]
     private var previousTicks: UInt64 = 0
     private let ticksToSeconds: Double = {
         var timebase = mach_timebase_info_data_t()
@@ -70,18 +75,16 @@ final class EnergySampler {
     func sample() -> EnergySample {
         let now = mach_absolute_time()
         let counters = readCounters()
-        for (pid, counter) in counters where previous[pid]?.start != counter.start {
-            parents[pid] = ProcessCatalog.parent(of: pid)
-        }
         var interval: EnergyInterval?
         if previousTicks > 0, now > previousTicks {
             interval = difference(from: previous, to: counters, since: previousTicks, now: now)
         }
+        // Only now, so a reused process ID can't replace the entry of the process that had
+        // it before while that one is still being accounted for.
+        noteParents(of: counters)
         previous = counters
         previousTicks = now
-        let alive = Set(counters.keys)
-        catalog.prune(keeping: alive)
-        if parents.count > alive.count + 64 { parents = parents.filter { alive.contains($0.key) } }
+        catalog.prune(keeping: Set(counters.keys))
 
         let smc = SMC.shared
         let system = smc.isAvailable ? smc.value(SMCKeys.systemPower) : nil
@@ -93,6 +96,34 @@ final class EnergySampler {
             interval: interval,
             date: Date()
         )
+    }
+
+    /// Records who started each new process, and who started those in turn, then forgets
+    /// processes that have gone.
+    private func noteParents(of counters: [pid_t: Counters]) {
+        for (pid, counter) in counters where previous[pid]?.start != counter.start {
+            var ancestor = ProcessCatalog.parent(of: pid)
+            parents[pid] = ancestor
+            var hops = 0
+            while ancestor > 1, hops < 16, parents[ancestor] == nil {
+                let next = ProcessCatalog.parent(of: ancestor)
+                parents[ancestor] = next
+                ancestor = next
+                hops += 1
+            }
+        }
+        var keep = Set(counters.keys)
+        for pid in counters.keys {
+            var ancestor = parents[pid] ?? 0
+            var hops = 0
+            while ancestor > 1, hops < 16, !keep.contains(ancestor) {
+                keep.insert(ancestor)
+                ancestor = parents[ancestor] ?? 0
+                hops += 1
+            }
+        }
+        parents = parents.filter { keep.contains($0.key) }
+        carriedDebts = carriedDebts.filter { counters[$0.key] != nil }
     }
 
     /// The processes that are the app or agent itself, leaving out things it started.
@@ -112,7 +143,10 @@ final class EnergySampler {
     /// read the keyboard when it wakes. So whatever started a process is always stopped
     /// before it and woken after it. For a command-line agent, that includes the shell
     /// waiting on it in the terminal.
-    func pauseOrder(for ownerKey: String) -> [pid_t] {
+    ///
+    /// Returns nil when that can't be done: tmux and screen wake a stopped shell straight
+    /// away, which would undo the ordering.
+    func pauseOrder(for ownerKey: String) -> [pid_t]? {
         var members: [(pid: pid_t, depth: Int)] = []
         for (pid, counter) in readCounters() {
             let resolved = catalog.resolve(pid: pid, start: counter.start)
@@ -122,25 +156,35 @@ final class EnergySampler {
         let ids = Set(members.map(\.pid))
         var shells: [pid_t] = []
         for member in members where !ids.contains(ProcessCatalog.parent(of: member.pid)) {
-            if let shell = Self.waitingShell(of: member.pid), !ids.contains(shell), !shells.contains(shell) {
-                shells.append(shell)
-            }
+            guard let shell = Self.waitingShell(of: member.pid), !ids.contains(shell.pid) else { continue }
+            if shell.isInMultiplexer { return nil }
+            if !shells.contains(shell.pid) { shells.append(shell.pid) }
         }
         return shells + members.map(\.pid)
     }
 
     private static let shellNames: Set<String> = ["zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "xonsh", "elvish", "pwsh"]
 
-    /// The shell that is waiting on this process in a terminal, if there is one: the process
-    /// has to be the terminal's foreground job, started directly by a shell.
-    private static func waitingShell(of pid: pid_t) -> pid_t? {
+    private static let multiplexerNames: Set<String> = ["tmux", "screen", "zellij"]
+
+    /// The shell that is waiting on this process in a terminal, if there is one. The process
+    /// has to be the terminal's foreground job, started directly by a shell that gave it a
+    /// process group of its own. A shell that is only running a script shares its group
+    /// with what it starts and isn't waiting in that sense, so it's left alone.
+    private static func waitingShell(of pid: pid_t) -> (pid: pid_t, isInMultiplexer: Bool)? {
+        guard let job = details(pid), job.e_tpgid != 0, job.pbi_pgid == job.e_tpgid else { return nil }
+        let parent = pid_t(job.pbi_ppid)
+        guard parent > 1, shellNames.contains(ProcessCatalog.shortName(of: parent)),
+              let shell = details(parent), shell.pbi_pgid != job.pbi_pgid else { return nil }
+        let host = ProcessCatalog.shortName(of: pid_t(shell.pbi_ppid)).lowercased()
+        return (parent, multiplexerNames.contains { host.hasPrefix($0) })
+    }
+
+    private static func details(_ pid: pid_t) -> proc_bsdinfo? {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
-        guard info.e_tpgid != 0, info.pbi_pgid == info.e_tpgid else { return nil }
-        let parent = pid_t(info.pbi_ppid)
-        guard parent > 1, shellNames.contains(ProcessCatalog.shortName(of: parent)) else { return nil }
-        return parent
+        return info
     }
 
     // MARK: - Reading
@@ -236,27 +280,41 @@ final class EnergySampler {
         // readings is taken off first.
         var alreadyCounted: [pid_t: UInt64] = [:]
         for (pid, old) in before where after[pid]?.start != old.start {
-            // The nearest thing above it that is still running is what inherited its time.
+            // The nearest thing above it that is still running is what inherits its time.
             var ancestor = parents[pid] ?? 0
             var hops = 0
             while ancestor > 1, hops < 16, after[ancestor] == nil {
                 ancestor = parents[ancestor] ?? 0
                 hops += 1
             }
-            guard ancestor > 1, finished[ancestor] != nil else { continue }
+            guard ancestor > 1, after[ancestor] != nil else { continue }
             alreadyCounted[ancestor, default: 0] &+= old.processorTime &+ old.finishedTime
         }
+        // A process can be gone a moment before its time shows up on whatever inherits it,
+        // so what couldn't be matched last time is tried once more.
+        var debts = alreadyCounted
+        for (pid, time) in carriedDebts { debts[pid, default: 0] &+= time }
         var unseen: [(pid: pid_t, start: UInt64, time: UInt64)] = []
         var unseenTotal: UInt64 = 0
         for (pid, gained) in finished {
-            let counted = alreadyCounted[pid] ?? 0
+            let counted = debts[pid] ?? 0
             guard gained > counted, let counter = after[pid] else { continue }
             unseen.append((pid, counter.start, gained - counted))
             unseenTotal &+= gained - counted
         }
+        var leftover: [pid_t: UInt64] = [:]
+        for (pid, time) in alreadyCounted {
+            let owed = debts[pid] ?? 0
+            let gained = finished[pid] ?? 0
+            if owed > gained { leftover[pid] = min(owed - gained, time) }
+        }
+        carriedDebts = leftover
+
         if unseenTotal > 0 {
-            // It can't be more than every core busy for the whole interval.
-            let ceiling = Double(now - since) * Double(ProcessInfo.processInfo.activeProcessorCount)
+            // It can't be more than every core busy for the whole interval, less the work
+            // that was seen directly.
+            let capacity = Double(now - since) * Double(ProcessInfo.processInfo.activeProcessorCount)
+            let ceiling = max(capacity - Double(totalTime), 0)
             let trim = min(ceiling / Double(unseenTotal), 1)
             // Priced at the average energy per second of the work that was seen directly.
             let perTick = isMeasured && totalTime > 0

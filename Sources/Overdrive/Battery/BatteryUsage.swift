@@ -236,10 +236,11 @@ final class BatteryUsage: ObservableObject {
     // MARK: - Turning readings into numbers
 
     private func ingest(_ sample: EnergySample) {
-        let wasOnBattery = lastSampleOnBattery
         let previousWatts = lastSampleWatts
         let elapsed = sample.date.timeIntervalSince(lastSampleDate)
         if let battery = sample.battery { adopt(battery) }
+        // Read after `adopt`, which clears it when the charger changed or a new session began.
+        let wasOnBattery = lastSampleOnBattery
 
         let onBattery = sample.battery?.onAC == false
         // On battery the battery itself says what's leaving it. On the charger the power
@@ -537,9 +538,15 @@ final class BatteryUsage: ObservableObject {
         let key = owner.id
         let ownID = getpid()
         queue.async {
-            let processIDs = sampler.pauseOrder(for: key).filter { $0 > 1 && $0 != ownID }
+            let order = sampler.pauseOrder(for: key)?.filter { $0 > 1 && $0 != ownID }
             DispatchQueue.main.async { [weak self] in
-                MainActor.assumeIsolated { self?.freeze(owner, processIDs: processIDs) }
+                MainActor.assumeIsolated {
+                    guard let order else {
+                        self?.show("\(owner.name) is running inside tmux or screen, which would wake it straight away. Pause it from there instead.")
+                        return
+                    }
+                    self?.freeze(owner, processIDs: order)
+                }
             }
         }
     }

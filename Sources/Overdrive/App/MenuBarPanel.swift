@@ -5,6 +5,8 @@ import SwiftUI
 struct MenuBarPanel: View {
     @EnvironmentObject private var model: SoundModel
     @EnvironmentObject private var updater: UpdateChecker
+    @EnvironmentObject private var battery: BatteryMonitor
+    @EnvironmentObject private var usage: BatteryUsage
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
@@ -19,6 +21,10 @@ struct MenuBarPanel: View {
 
             OutputPicker()
 
+            if usage.hasBattery {
+                Divider()
+                BatterySection()
+            }
             Divider()
             SystemSection()
             Divider()
@@ -50,6 +56,7 @@ struct MenuBarPanel: View {
         .padding(14)
         .frame(width: 340)
         .tint(Theme.accent)
+        .onAppear { battery.refreshIfStale() }
     }
 
     private func showSettings() {
@@ -222,6 +229,93 @@ private struct OutputRow: View {
             .disabled(isCurrent || !model.canAddToGroup(device))
             .help(isCurrent ? "The sound output always plays" : (isMember ? "Stop playing here" : "Also play here at the same time"))
         }
+    }
+}
+
+// MARK: - Battery
+
+/// Charge, time left and the three biggest drains.
+private struct BatterySection: View {
+    @EnvironmentObject private var usage: BatteryUsage
+    @EnvironmentObject private var model: SoundModel
+    @Environment(\.openWindow) private var openWindow
+    @AppStorage(SettingsKey.batteryTheme) private var themeName = BatteryTheme.accent.rawValue
+
+    var body: some View {
+        let tint = BatteryTheme.named(themeName).color
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                SectionLabel("Battery")
+                Spacer()
+                Button(usage.isLowPowerMode ? "Low Power On" : "Low Power") {
+                    usage.setLowPowerMode(!usage.isLowPowerMode)
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .foregroundStyle(usage.isLowPowerMode ? AnyShapeStyle(Color.yellow) : AnyShapeStyle(.secondary))
+                .disabled(usage.isChangingLowPowerMode)
+                .help("Turn Low Power Mode on or off")
+                Button("Details") { openBattery() }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+            }
+            Button(action: openBattery) {
+                HStack(spacing: 8) {
+                    if let reading = usage.reading {
+                        Image(systemName: reading.onAC ? "battery.100percent.bolt" : BatteryLabel.symbol(reading.percent))
+                            .foregroundStyle(tint)
+                        Text("\(reading.percent)%")
+                            .font(.system(.callout, design: .rounded).weight(.semibold).monospacedDigit())
+                    }
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let total = usage.usage.totalWatts, usage.usage.onBattery {
+                        Text(usage.format(total))
+                            .font(.caption.monospacedDigit().weight(.medium))
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Open Battery")
+
+            ForEach(usage.usage.owners.prefix(3)) { owner in
+                HStack(spacing: 7) {
+                    OwnerIcon(bundlePath: owner.bundlePath, kind: owner.kind, size: 16)
+                    Text(owner.name)
+                        .font(.caption)
+                        .lineLimit(1)
+                    if usage.isAgent(owner) {
+                        Text("AI")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(tint)
+                    }
+                    Spacer(minLength: 4)
+                    Text(usage.format(owner.watts))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .onAppear { usage.start("menubar-panel") }
+        .onDisappear { usage.stop("menubar-panel") }
+    }
+
+    private var status: String {
+        guard let reading = usage.reading else { return "" }
+        if reading.isCharging { return reading.minutesRemaining.map { "Full in \(Format.minutes($0))" } ?? "Charging" }
+        if reading.onAC { return "Plugged in" }
+        if let minutes = usage.minutesLeft { return "\(Format.minutes(minutes)) left" }
+        return "On battery"
+    }
+
+    private func openBattery() {
+        model.selectedProfileID = Page.battery
+        openWindow(id: "main")
+        NSApp.activate(ignoringOtherApps: true)
     }
 }
 

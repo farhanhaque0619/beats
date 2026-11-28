@@ -377,16 +377,18 @@ struct VerticalGainSlider: View {
 
 // MARK: - Live output meter
 
-/// Left/right output level, redrawn every display frame while audio is being processed.
+/// Left/right output level, redrawn 30 times a second while audio is being processed and
+/// its window is in front, and more slowly while another app is.
 struct LevelMeter: View {
     let processor: EQProcessor
     var route = 0
     let tint: Color
     let isActive: Bool
     var height: CGFloat = 36
+    @Environment(\.controlActiveState) private var activeState
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !isActive)) { _ in
+        TimelineView(.animation(minimumInterval: activeState == .inactive ? 1.0 / 8 : 1.0 / 30, paused: !isActive)) { _ in
             HStack(spacing: 3) {
                 bar(isActive ? processor.meterLevel(route: route, channel: 0) : 0)
                 bar(isActive ? processor.meterLevel(route: route, channel: 1) : 0)

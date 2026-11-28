@@ -1,5 +1,7 @@
 # Assessment: building an Overload-style battery tracker
 
+> **Status:** built as the Battery section in Overdrive 2.1.0, without the MCP server or widgets. Charge limit opens macOS's own setting, because macOS offers no way for another app to set it. The notes below are the original assessment.
+
 Source: [overloadmac.com](https://overloadmac.com/), the app shown in [@tudorxjh's post](https://x.com/tudorxjh/status/2126266606095581254) (27 Nov 2026). Read on 28 Nov 2026.
 
 ## What Overload does

@@ -1,3 +1,4 @@
+import AppKit
 import CoreAudio
 import Foundation
 import SwiftUI
@@ -18,25 +19,33 @@ struct BatteryInfo: Equatable {
     }
 }
 
-/// Reads battery levels the way System Information does, so AirPods and Beats report
-/// left, right and case. Runs in the background every two minutes and on demand.
+/// Battery levels for Bluetooth headphones and speakers, read the way System Information
+/// does, so AirPods and Beats report left, right and case.
+///
+/// Reading them means running a system tool, so it never happens on a timer: only when a
+/// Bluetooth audio device is connected, and then only when one connects or when Overdrive
+/// comes to the front with a reading more than a few minutes old.
 @MainActor
 final class BatteryMonitor: ObservableObject {
     /// Keyed by Bluetooth device name, which matches the audio device name.
     @Published private(set) var levels: [String: BatteryInfo] = [:]
 
-    private var timer: Timer?
+    private static let staleAfter: TimeInterval = 5 * 60
+
     private var isRefreshing = false
     private var lastSoon: Date?
+    private var lastRefresh: Date?
 
     init() {
-        refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
-        }
+        refreshIfStale()
         // Headphones that just connected report their battery a few seconds later.
         HAL.observeSystem(kAudioHardwarePropertyDevices) { [weak self] in
             Task { @MainActor in self?.refreshSoon() }
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshIfStale() }
         }
     }
 
@@ -45,9 +54,20 @@ final class BatteryMonitor: ObservableObject {
         return info
     }
 
+    /// Reads the levels again if they're old. Called whenever Overdrive is opened.
+    func refreshIfStale() {
+        if let lastRefresh, Date().timeIntervalSince(lastRefresh) < Self.staleAfter { return }
+        refresh()
+    }
+
     func refresh() {
+        guard hasBluetoothAudio else {
+            if !levels.isEmpty { levels = [:] }
+            return
+        }
         guard !isRefreshing else { return }
         isRefreshing = true
+        lastRefresh = Date()
         Task {
             let result = await Task.detached(priority: .utility) { Self.read() }.value
             if let result, result != levels { levels = result }
@@ -58,12 +78,20 @@ final class BatteryMonitor: ObservableObject {
     /// Call after Bluetooth devices connect: levels show up a few seconds later. Overdrive's
     /// own audio routing also changes the device list, so repeat calls are skipped for a while.
     func refreshSoon() {
+        guard hasBluetoothAudio else {
+            if !levels.isEmpty { levels = [:] }
+            return
+        }
         if let lastSoon, Date().timeIntervalSince(lastSoon) < 30 { return }
         lastSoon = Date()
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(4))
             self?.refresh()
         }
+    }
+
+    private var hasBluetoothAudio: Bool {
+        HAL.outputDevices().contains(where: \.isBluetooth)
     }
 
     nonisolated private static func read() -> [String: BatteryInfo]? {

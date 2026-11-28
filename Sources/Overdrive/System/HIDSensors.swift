@@ -65,11 +65,32 @@ final class HIDSensors {
         return result
     }
 
+    /// The on-die sensors, found once. Asking every sensor for its name on each reading is
+    /// slow, so only these are read after the first time.
+    private var dieServices: [AnyObject]?
+
     /// The hottest on-die sensor: a good stand-in for "CPU temperature" on Apple silicon.
     func chipTemperature() -> Double? {
-        let dies = temperatures().filter { $0.key.lowercased().contains("tdie") }
-        guard !dies.isEmpty else { return nil }
-        return dies.values.max()
+        guard let client, let copyServices, let copyProperty, let copyEvent, let getFloat else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        if dieServices == nil {
+            let all = copyServices(client)?.takeRetainedValue() as? [AnyObject] ?? []
+            dieServices = all.filter { service in
+                let pointer = OpaquePointer(Unmanaged.passUnretained(service).toOpaque())
+                let name = copyProperty(pointer, "Product" as CFString)?.takeRetainedValue() as? String
+                return name?.lowercased().contains("tdie") == true
+            }
+        }
+        var hottest: Double?
+        for service in dieServices ?? [] {
+            let pointer = OpaquePointer(Unmanaged.passUnretained(service).toOpaque())
+            guard let event = copyEvent(pointer, Self.temperatureEvent, 0, 0) else { continue }
+            let value = getFloat(event, Self.temperatureField)
+            Unmanaged<AnyObject>.fromOpaque(UnsafeRawPointer(event)).release()
+            if value > 0, value < 130 { hottest = max(hottest ?? value, value) }
+        }
+        return hottest
     }
 
     func batteryTemperature() -> Double? {

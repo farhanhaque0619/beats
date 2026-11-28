@@ -11,7 +11,8 @@ extension Color {
 struct AppsView: View {
     @EnvironmentObject private var model: SoundModel
 
-    private let poll = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+    // Only while this page is open, and skipped while its window can't be seen.
+    private let poll = Timer.publish(every: 3, tolerance: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         ScrollView {
@@ -56,7 +57,9 @@ struct AppsView: View {
         .navigationTitle("App Sound")
         .tint(.appSound)
         .onAppear { model.refreshApps() }
-        .onReceive(poll) { _ in model.refreshApps() }
+        .onReceive(poll) { _ in
+            if Visibility.isLooking { model.refreshApps() }
+        }
     }
 
     private var header: some View {

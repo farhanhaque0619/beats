@@ -6,9 +6,10 @@ enum Page {
     static let display = "display"
     static let performance = "performance"
     static let tools = "tools"
+    static let battery = "battery"
 
     static let multiOutput = "multi-output"
     static let appSound = "app-sound"
 
-    static let all: Set<String> = [overview, display, performance, tools, multiOutput, appSound]
+    static let all: Set<String> = [overview, display, performance, tools, battery, multiOutput, appSound]
 }

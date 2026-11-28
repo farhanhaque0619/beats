@@ -205,6 +205,26 @@ enum HAL {
         return objectID
     }
 
+    /// True while any process on the Mac has this device running.
+    static func isRunningSomewhere(_ id: AudioObjectID) -> Bool {
+        (uint32(id, kAudioDevicePropertyDeviceIsRunningSomewhere) ?? 0) != 0
+    }
+
+    /// Calls `handler` on the main queue whenever a property of one device changes. The
+    /// listener stays for as long as the device exists.
+    @discardableResult
+    static func observe(
+        _ id: AudioObjectID,
+        _ selector: AudioObjectPropertySelector,
+        handler: @escaping () -> Void
+    ) -> Bool {
+        var addr = address(selector)
+        let err = AudioObjectAddPropertyListenerBlock(id, &addr, DispatchQueue.main) { _, _ in
+            handler()
+        }
+        return err == noErr
+    }
+
     /// Calls `handler` on the main queue whenever a system-level property changes.
     @discardableResult
     static func observeSystem(

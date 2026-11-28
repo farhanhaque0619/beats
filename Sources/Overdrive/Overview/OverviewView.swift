@@ -7,6 +7,7 @@ struct OverviewView: View {
     @EnvironmentObject private var monitor: SystemMonitor
     @EnvironmentObject private var tools: ToolsManager
     @EnvironmentObject private var battery: BatteryMonitor
+    @EnvironmentObject private var usage: BatteryUsage
 
     var body: some View {
         PageScroll {
@@ -19,6 +20,7 @@ struct OverviewView: View {
                 systemTile
                 displayTile
                 toolsTile
+                if usage.hasBattery { batteryTile }
             }
         }
         .navigationTitle("Overview")
@@ -150,6 +152,50 @@ struct OverviewView: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// Shows the most recent battery reading without asking for new ones, so the Overview
+    /// costs nothing extra.
+    private var batteryTile: some View {
+        Tile(title: "Battery", symbol: "battery.75percent", open: { sound.selectedProfileID = Page.battery }) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(usage.reading.map { "\($0.percent)%" } ?? "—").font(.headline)
+                    Text(batteryStatus).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let total = usage.usage.totalWatts, usage.usage.onBattery {
+                    Text(usage.format(total))
+                        .font(.system(.title3, design: .rounded).weight(.semibold).monospacedDigit())
+                }
+            }
+            if usage.usage.owners.isEmpty {
+                Text("Open Battery to see what each app and AI agent is using.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                VStack(spacing: 6) {
+                    ForEach(usage.usage.owners.prefix(3)) { owner in
+                        HStack(spacing: 8) {
+                            OwnerIcon(bundlePath: owner.bundlePath, kind: owner.kind, size: 18)
+                            Text(owner.name).font(.callout).lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(usage.format(owner.watts))
+                                .font(.callout.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var batteryStatus: String {
+        guard let reading = usage.reading else { return "" }
+        if reading.isCharging { return "Charging" }
+        if reading.onAC { return "Plugged in" }
+        if let minutes = usage.minutesLeft { return "About \(Format.minutes(minutes)) left" }
+        return "On battery"
     }
 
     private var toolsTile: some View {

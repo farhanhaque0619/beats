@@ -48,6 +48,15 @@ extension HAL {
     static func processIsRunningOutput(_ id: AudioObjectID) -> Bool {
         (uint32(id, kAudioProcessPropertyIsRunningOutput) ?? 0) != 0
     }
+
+    /// True while any app other than Overdrive has sound output running.
+    static func isAnyOtherProcessPlaying() -> Bool {
+        let ownPID = getpid()
+        for object in processObjectIDs() where processIsRunningOutput(object) {
+            if processPID(object) != ownPID { return true }
+        }
+        return false
+    }
 }
 
 enum AudioAppScanner {

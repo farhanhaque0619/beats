@@ -12,7 +12,7 @@ Every page starts with a short summary. Click a tile, chip or ⓘ for the detail
 A health strip that says whether anything needs attention, then the state of your Mac at a glance: what's playing and where, CPU, memory, GPU and temperature gauges, Extra Brightness, Keep Awake and the microphone. Each tile jumps to its page.
 
 ### Menu bar
-Sound output and presets, a six-number system readout, and quick actions: Extra Brightness, Keep Awake, microphone, Dark Mode, Eject All, Lock, Screenshot and Sleep Screen.
+Sound output and presets, battery charge with the three biggest drains, a six-number system readout, and quick actions: Extra Brightness, Keep Awake, microphone, Dark Mode, Eject All, Lock, Screenshot and Sleep Screen. The menu bar item itself can show just the icon, CPU and temperature, or how fast the battery is draining.
 
 ### Sound
 - **An EQ for every output**: built-in speakers, displays, USB, AirPlay and Bluetooth. Beats Studio Pro, AirPods Pro 2 and Marshall Acton III get tuned bass-forward starting points. The right EQ switches on as soon as your Mac plays through a device.
@@ -29,8 +29,22 @@ Sound output and presets, a six-number system readout, and quick actions: Extra 
 - **Brightness** and **Dim** (below the normal minimum) for every display.
 - **Resolution**: every scaled resolution and refresh rate your display supports.
 
+### Battery
+What's draining your battery, in percent of a full charge per hour.
+- **AI agents on their own list**: ChatGPT, Claude, Claude Code, Codex, Cursor, Gemini, Copilot, Ollama and others, each with everything it started. A build that Claude Code kicks off counts toward Claude Code, not Terminal. Right-click any app to count it as an agent too.
+- **Every app ranked**, helper processes included, with a breakdown by process. What can't be pinned on one app (the screen, graphics, macOS itself) is shown as Screen & System.
+- **A one-line brief**: charge, time left, and how the drain splits between agents, apps and the system.
+- **Find an app** with ⌘F, including running apps that use too little to be listed.
+- **Pause or Quit**: Pause freezes an app for 60 seconds, then it carries on by itself. Quit closes it the normal way.
+- **Since Unplugged**: a running total of what used the battery, and a 24-hour charge chart. Both stay on your Mac.
+- **Low Power Mode** switch. macOS asks for your password each time, or once if you allow a password-free rule in Settings › Battery.
+- **Charge Limit** opens macOS's own setting (macOS 26.4 or later). macOS doesn't let other apps set it.
+- Eight colours for the page.
+
+The numbers are estimates. macOS counts the energy each app's processor work uses, and the battery reports how fast it's draining; Overdrive compares the two. Per-app energy needs Apple silicon. Intel Macs get rougher figures from processor time.
+
 ### Performance
-Eight tiles (Processor, Graphics, Memory, Heat & Fans, Battery & Power, Network, Storage, Busiest Apps), each with one number and a plain status. Click one for its own page: a 3-minute chart, the breakdown, and an explanation. Busiest Apps can quit an app. Covers CPU (per core), GPU, memory and memory pressure, CPU/GPU/battery temperatures (performance and efficiency cores separately where the chip reports them), fan speeds, how much power the Mac is using and how much goes into the battery, battery health and cycle count, network and disk activity, free space, and the busiest apps with plain-English descriptions of common system processes. Every number has a short explanation. It only samples while you're looking, so it costs nothing in the background. Settings can also put CPU and temperature in the menu bar.
+Eight tiles (Processor, Graphics, Memory, Heat & Fans, Battery & Power, Network, Storage, Busiest Apps), each with one number and a plain status. Click one for its own page: a 3-minute chart, the breakdown, and an explanation. Busiest Apps can quit an app. Covers CPU (per core), GPU, memory and memory pressure, CPU/GPU/battery temperatures (performance and efficiency cores separately where the chip reports them), fan speeds, how much power the Mac is using and how much goes into the battery, battery health and cycle count, network and disk activity, free space, and the busiest apps with plain-English descriptions of common system processes. Every number has a short explanation. It only samples while its window is on screen, so it costs nothing in the background. Settings can also put CPU and temperature in the menu bar.
 
 ### Tools
 - **Keep Awake** for 15 minutes up to indefinitely, with or without letting the display sleep.
@@ -41,7 +55,7 @@ Eight tiles (Processor, Graphics, Memory, Heat & Fans, Battery & Power, Network,
 - **Quick actions**: sleep displays, eject all disks, restart the Dock, Finder or the menu bar, open Activity Monitor.
 
 ### Keyboard shortcuts
-⌘1 Overview · ⌘2 current sound device · ⌘3 Displays · ⌘4 Performance · ⌘5 Tools · ⇧⌘M Multi-Output · ⇧⌘A App Sound · ⇧⌘E EQ on/off · ⌥⌘↑/↓ Bass Boost · ⌥⌘B Extra Brightness · ⌥⌘K Keep Awake · ⌥⌘M mute microphone.
+⌘1 Overview · ⌘2 current sound device · ⌘3 Displays · ⌘4 Performance · ⌘5 Tools · ⌘6 Battery · ⌘F find an app (Battery) · ⇧⌘M Multi-Output · ⇧⌘A App Sound · ⇧⌘E EQ on/off · ⌥⌘↑/↓ Bass Boost · ⌥⌘B Extra Brightness · ⌥⌘K Keep Awake · ⌥⌘M mute microphone · ⌥⌘L Low Power Mode.
 
 ## Install
 
@@ -67,10 +81,23 @@ xattr -dr com.apple.quarantine /Applications/Overdrive.app
 open /Applications/Overdrive.app
 ```
 
+## Staying out of the way
+
+Overdrive is built to sit idle unless you're using it.
+- **The equalizer rests in silence.** After half a minute with nothing playing it closes its audio stream, so the Mac can idle and sleep and Bluetooth headphones aren't kept streaming. It reopens within a moment of sound starting. You can turn this off in Settings › Sound.
+- **Readings stop when you can't see them.** CPU, memory, temperature and the rest are only read while an Overdrive window is on screen. Closed, minimised, covered or on another Space all count as not looking.
+- **Slow things are read slowly.** Battery health, free disk space and fan speeds are read far less often than CPU load.
+- **Battery tracking is one reading a minute**, only while unplugged. macOS already counts each app's energy, so there's nothing to watch continuously. On the charger, nothing is read unless the Battery page is open.
+- **No background polling.** Charge level and charger changes arrive as notifications from macOS. Headphone battery levels are read when headphones connect or when you open Overdrive, not on a timer.
+- **Animations are short and capped.** The spectrum draws 30 times a second in front and 8 in the background, and nothing animates continuously.
+
+Extra Brightness is the exception by nature: a brighter screen uses more power and makes more heat for as long as it's on. It can pause by itself on battery (Settings › Display).
+
 ## How it works
 
 - **Sound** uses Core Audio process taps (macOS 14.2+). The Mac's output is tapped and muted, run through per-device biquad filter chains, and played to the real devices through a private aggregate device. Nothing is installed in the system.
 - **Extra Brightness** keeps a 2-pixel EDR (HDR) surface on screen, hidden under the display's rounded corner, so the panel enters HDR mode. It then scales the display's gamma table into the extra headroom.
+- **Battery** reads the per-process energy counters macOS keeps (`proc_pid_rusage`), groups processes by the app or agent that started them, and scales the result against the battery's own current and voltage. Pause sends `SIGSTOP`, and a small watchdog sends `SIGCONT` after a minute even if Overdrive has quit.
 - **Temperatures and fans** are read from the System Management Controller, falling back to the HID temperature sensors on newer chips. **GPU load** comes from the GPU driver's performance statistics, and **memory** from the kernel's VM statistics, using Activity Monitor's definition of "Memory Used".
 
 ## Build from source

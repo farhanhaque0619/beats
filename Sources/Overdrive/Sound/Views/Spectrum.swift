@@ -2,7 +2,7 @@ import Accelerate
 import SwiftUI
 
 /// Turns the processor's most recent output into smoothed, log-spaced band levels.
-/// Runs on the main thread once per display frame; a 2048-point FFT takes microseconds.
+/// Runs on the main thread once per drawn frame; a 2048-point FFT takes microseconds.
 final class SpectrumAnalyzer: ObservableObject {
     static let barCount = 64
     private static let log2n: vDSP_Length = 11
@@ -57,18 +57,20 @@ final class SpectrumAnalyzer: ObservableObject {
             let target = min(max((db + 72) / 72, 0), 1)
             // Fast attack, slow release, like a real analyser's ballistics.
             let current = levels[bar]
-            levels[bar] = target > current ? current + (target - current) * 0.6 : current + (target - current) * 0.12
+            levels[bar] = target > current ? current + (target - current) * 0.75 : current + (target - current) * 0.22
         }
         return levels
     }
 
     func decay() -> [Float] {
-        for i in levels.indices { levels[i] *= 0.85 }
+        for i in levels.indices { levels[i] *= 0.7 }
         return levels
     }
 }
 
-/// A soft, filled spectrum drawn every display frame behind the EQ curve.
+/// A soft, filled spectrum behind the EQ curve. It draws 30 times a second while its window
+/// is in front and 8 times a second while another app is, which is plenty for a spectrum and
+/// a fraction of the work of drawing every display frame.
 struct SpectrumView: View {
     let processor: EQProcessor
     let sampleRate: Double
@@ -77,9 +79,10 @@ struct SpectrumView: View {
 
     // StateObject builds the FFT setup once, not on every parent redraw.
     @StateObject private var analyzer = SpectrumAnalyzer()
+    @Environment(\.controlActiveState) private var activeState
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !isActive)) { _ in
+        TimelineView(.animation(minimumInterval: activeState == .inactive ? 1.0 / 8 : 1.0 / 30, paused: !isActive)) { _ in
             let levels = isActive ? analyzer.update(from: processor, sampleRate: sampleRate) : analyzer.decay()
             Canvas { context, size in
                 guard levels.contains(where: { $0 > 0.01 }) else { return }

@@ -195,7 +195,8 @@ struct PageScroll<Content: View>: View {
 struct Sparkline: View {
     let values: [Double]
     var maximum: Double? = nil
-    var capacity = 90
+    /// How many points fill the chart's width: three minutes at one reading every three seconds.
+    var capacity = 60
 
     var body: some View {
         let tint = Theme.accent
@@ -242,7 +243,7 @@ struct RingGauge: View {
                 .trim(from: 0, to: CGFloat(min(max(value, 0), 1)))
                 .stroke(Theme.accent, style: StrokeStyle(lineWidth: 8, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.smooth(duration: 0.6), value: value)
+                .animation(.smooth(duration: 0.35), value: value)
             VStack(spacing: 0) {
                 Text(detail)
                     .font(.system(size: size * 0.2, weight: .semibold, design: .rounded).monospacedDigit())
@@ -272,7 +273,7 @@ struct MeterBar: View {
                 Capsule()
                     .fill(warning ? Color.orange : Theme.accent)
                     .frame(width: max(geo.size.width * CGFloat(min(max(value, 0), 1)), value > 0 ? height : 0))
-                    .animation(.smooth(duration: 0.5), value: value)
+                    .animation(.smooth(duration: 0.3), value: value)
             }
         }
         .frame(height: height)

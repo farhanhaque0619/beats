@@ -12,12 +12,14 @@ struct SettingsView: View {
                 .tabItem { Label("Sound", systemImage: "slider.vertical.3") }
             DisplaySettings()
                 .tabItem { Label("Display", systemImage: "sun.max") }
+            BatterySettings()
+                .tabItem { Label("Battery", systemImage: "battery.75percent") }
             UpdateSettings()
                 .tabItem { Label("Updates", systemImage: "arrow.down.circle") }
             AboutSettings()
                 .tabItem { Label("About", systemImage: "info.circle") }
         }
-        .frame(width: 560, height: 500)
+        .frame(width: 600, height: 520)
     }
 }
 
@@ -28,7 +30,7 @@ private struct GeneralSettings: View {
     @AppStorage(SettingsKey.showMenuBarIcon) private var showMenuBarIcon = true
     @AppStorage(SettingsKey.openWindowAtLaunch) private var openWindowAtLaunch = true
     @AppStorage(SettingsKey.accentStyle) private var accentStyle = AccentStyle.system.rawValue
-    @AppStorage(SettingsKey.menuBarStats) private var menuBarStats = false
+    @AppStorage(SettingsKey.menuBarReadout) private var menuBarReadout = MenuBarReadout.icon.rawValue
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginItemNeedsApproval = SMAppService.mainApp.status == .requiresApproval
     @State private var loginItemError: String?
@@ -62,8 +64,12 @@ private struct GeneralSettings: View {
                         Text(style.title).tag(style.rawValue)
                     }
                 }
-                Toggle("Show CPU and temperature in the menu bar", isOn: $menuBarStats)
-                    .disabled(!showMenuBarIcon)
+                Picker("Menu bar shows", selection: $menuBarReadout) {
+                    ForEach(MenuBarReadout.allCases) { readout in
+                        Text(readout.title).tag(readout.rawValue)
+                    }
+                }
+                .disabled(!showMenuBarIcon)
                 Toggle("Show in menu bar", isOn: $showMenuBarIcon)
                     .disabled(!showInDock)
                 Toggle("Show in Dock", isOn: $showInDock)
@@ -75,7 +81,7 @@ private struct GeneralSettings: View {
             } header: {
                 Text("Appearance")
             } footer: {
-                Text("System Accent follows the colour you chose in System Settings. Overdrive keeps running in the menu bar when you close its window, so your EQ and display settings stay on. The menu bar or the Dock always stays on so you can get back to it.")
+                Text("System Accent follows the colour you chose in System Settings. Overdrive keeps running in the menu bar when you close its window, so your EQ and display settings stay on. The menu bar or the Dock always stays on so you can get back to it. “Icon only” is the lightest choice: the other two keep taking a small reading while they’re showing.")
             }
         }
         .formStyle(.grouped)
@@ -105,6 +111,7 @@ private struct SoundSettings: View {
     @EnvironmentObject private var model: SoundModel
     @AppStorage(SettingsKey.limiter) private var limiterEnabled = true
     @AppStorage(SettingsKey.showSpectrum) private var showSpectrum = true
+    @AppStorage(SettingsKey.restWhenQuiet) private var restWhenQuiet = true
     @AppStorage(SettingsKey.dismissedPermissionNote) private var dismissedPermissionNote = false
     @State private var confirmingReset = false
 
@@ -120,6 +127,11 @@ private struct SoundSettings: View {
                     Text("Live spectrum")
                     Text("Shows the music’s frequencies behind the EQ curve while the window is open.")
                 }
+                Toggle(isOn: $restWhenQuiet) {
+                    Text("Rest while nothing is playing")
+                    Text("Closes the audio stream after half a minute of silence, so your Mac and headphones can idle and sleep. The EQ comes back within a moment of sound starting.")
+                }
+                .onChange(of: restWhenQuiet) { _, _ in model.restPreferenceChanged() }
             } header: {
                 Text("Processing")
             } footer: {
@@ -168,6 +180,7 @@ private struct DisplaySettings: View {
         Form {
             Section {
                 Picker("Pause on battery below", selection: $batteryFloor) {
+                    Text("Always on battery").tag(100)
                     Text("10%").tag(10)
                     Text("20%").tag(20)
                     Text("30%").tag(30)
@@ -185,6 +198,80 @@ private struct DisplaySettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+// MARK: - Battery
+
+private struct BatterySettings: View {
+    @EnvironmentObject private var usage: BatteryUsage
+    @AppStorage(SettingsKey.batteryTracking) private var tracksInBackground = true
+    @AppStorage(SettingsKey.batteryTheme) private var themeName = BatteryTheme.accent.rawValue
+    @State private var confirmingClear = false
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(isOn: $tracksInBackground) {
+                    Text("Keep a total while on battery")
+                    Text("One light reading a minute while unplugged, so “Since Unplugged” is complete even with the window closed. Nothing is read on the charger.")
+                }
+                Picker("Colour", selection: $themeName) {
+                    ForEach(BatteryTheme.allCases) { theme in
+                        Text(theme.title).tag(theme.rawValue)
+                    }
+                }
+            } header: {
+                Text("Tracking")
+            } footer: {
+                Text("With this off, Overdrive only measures battery use while you’re looking at it.")
+            }
+
+            Section {
+                Toggle(isOn: Binding(
+                    get: { usage.skipsPassword },
+                    set: { usage.setSkipsPassword($0) }
+                )) {
+                    Text("Switch without asking for a password")
+                    Text("Asks for your password once, then adds a rule that lets administrators run the one command that turns Low Power Mode on or off. Turn this off to remove the rule.")
+                }
+            } header: {
+                Text("Low Power Mode")
+            } footer: {
+                Text("macOS only lets an administrator switch Low Power Mode, so by default it asks each time. The rule is the file \(PowerModes.rulePath).")
+            }
+
+            Section {
+                if usage.customAgents.isEmpty {
+                    Text("Right-click any app on the Battery page to count it as an AI agent.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(usage.customAgents.sorted(), id: \.self) { name in
+                        HStack {
+                            Text(name.capitalized)
+                            Spacer()
+                            Button("Remove") { usage.setCountsAsAgent(name, false) }
+                        }
+                    }
+                }
+            } header: {
+                Text("Apps Counted as AI Agents")
+            }
+
+            Section {
+                HStack {
+                    LabeledContent("Battery history", value: "Last 24 hours, kept on this Mac")
+                    Spacer()
+                    Button("Clear…", role: .destructive) { confirmingClear = true }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .confirmationDialog("Clear the battery history?", isPresented: $confirmingClear) {
+            Button("Clear History", role: .destructive) { usage.clearHistory() }
+        } message: {
+            Text("This removes the last 24 hours and the running total since unplugging.")
+        }
     }
 }
 
@@ -294,7 +381,7 @@ private struct AboutSettings: View {
             }
 
             Section {
-                LabeledContent("Status", value: model.engine.isRunning ? "Equalizing" : "Idle, not processing audio")
+                LabeledContent("Status", value: model.engine.isRunning ? "Equalizing" : (model.isResting ? "Resting until something plays" : "Idle, not processing audio"))
                 LabeledContent("Overdrive CPU use", value: String(format: "%.1f%%", sampler.cpuPercent))
                 LabeledContent("EQ processing", value: model.engine.isRunning
                     ? String(format: "%.2f%% of the audio time budget", model.engine.processor.processingLoad * 100)
@@ -307,7 +394,7 @@ private struct AboutSettings: View {
             } header: {
                 Text("Performance")
             } footer: {
-                Text("Updated every second. CPU use is a share of one core and includes this Settings window.")
+                Text("Updated every two seconds while this tab is open. CPU use is a share of one core and includes this Settings window.")
             }
         }
         .formStyle(.grouped)
@@ -329,9 +416,11 @@ private final class PerformanceSampler: ObservableObject {
     func start() {
         sample()
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.sample() }
         }
+        timer.tolerance = 0.5
+        self.timer = timer
     }
 
     func stop() {

@@ -164,7 +164,6 @@ struct StatusPill: View {
             Image(systemName: "circle.fill")
                 .font(.system(size: 7))
                 .foregroundStyle(status.color)
-                .symbolEffect(.pulse, options: .repeating, isActive: status == .equalizing)
             Text(status.title)
                 .font(.callout.weight(.medium))
                 .contentTransition(.opacity)

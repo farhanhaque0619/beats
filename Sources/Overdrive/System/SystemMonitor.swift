@@ -162,11 +162,30 @@ enum Sysctl {
 }
 
 /// Samples CPU, GPU, memory, sensors, battery, network and disk on a background queue.
-/// It only runs while something on screen asks for it (the Performance page, the Overview,
-/// the menu bar panel or the menu bar readout), so it costs nothing when no one is looking.
+///
+/// It stays passive: it only runs while one of Overdrive's windows is actually on screen
+/// (not closed, minimised, covered or on another Space), reads slow-moving values less often
+/// than fast ones, and lets macOS line its timer up with other wake-ups. The only thing that
+/// runs unattended is the optional menu bar readout, which reads just the CPU and chip
+/// temperature, and does so slowly.
 @MainActor
 final class SystemMonitor: ObservableObject {
-    static let historyLength = 90
+    /// Seconds between readings while a window is open.
+    static let interval: TimeInterval = 3
+    /// Three minutes of history at that pace.
+    static let historyLength = 60
+
+    /// How much a screen wants measured.
+    enum Need: Int, Comparable {
+        /// CPU and chip temperature only, for the menu bar readout.
+        case glance
+        /// Everything on the Overview and the menu bar panel.
+        case full
+        /// Plus the busiest apps and disk activity, for the Performance page.
+        case detailed
+
+        static func < (a: Need, b: Need) -> Bool { a.rawValue < b.rawValue }
+    }
 
     @Published private(set) var snapshot = SystemSnapshot()
     @Published private(set) var cpuHistory: [Double] = []
@@ -180,46 +199,121 @@ final class SystemMonitor: ObservableObject {
 
     let machine = MachineInfo.current
 
-    private var clients: [String: Bool] = [:] // client name: wants process details
+    private var clients: [String: Need] = [:]
     private var timer: Timer?
+    private var activeNeed: Need?
+    private var activeInterval: TimeInterval = 0
     private let sampler = Sampler()
     private let queue = DispatchQueue(label: "overdrive.system-monitor", qos: .utility)
     private var sampling = false
+    private var lastSampled: TimeInterval = 0
 
-    /// Starts sampling for `client`. Detailed clients also get top apps and disk activity.
-    func start(_ client: String, detailed: Bool = false) {
-        clients[client] = detailed
-        guard timer == nil else { return }
-        sample()
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.sample() }
+    init() {
+        Visibility.onChange { [weak self] in self?.reschedule() }
+        let center = NotificationCenter.default
+        for name in [Notification.Name.NSProcessInfoPowerStateDidChange, PowerSource.didChange] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.reschedule() }
+            }
         }
+        PowerSource.startNotifications()
+    }
+
+    /// Asks for readings on behalf of `client` until `stop` is called with the same name.
+    func start(_ client: String, _ need: Need = .full) {
+        clients[client] = need
+        reschedule()
     }
 
     func stop(_ client: String) {
         clients[client] = nil
-        if clients.isEmpty {
+        reschedule()
+    }
+
+    /// Starts, slows, speeds up or stops the timer to match who is looking right now.
+    private func reschedule() {
+        // The menu bar readout is always on screen. Everything else needs a visible window.
+        let looking = Visibility.isLooking
+        guard let need = clients.values.filter({ $0 == .glance || looking }).max() else {
             timer?.invalidate()
             timer = nil
+            activeNeed = nil
+            return
+        }
+        let interval = Self.pace(for: need)
+        if timer != nil, activeNeed == need, activeInterval == interval { return }
+
+        let wasIdle = timer == nil
+        let wantsMore = activeNeed.map { need > $0 } ?? true
+        timer?.invalidate()
+        activeNeed = need
+        activeInterval = interval
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        timer.tolerance = interval * 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+        if wasIdle || wantsMore { begin() }
+    }
+
+    private static func pace(for need: Need) -> TimeInterval {
+        guard need == .glance else { return Self.interval }
+        if ProcessInfo.processInfo.isLowPowerModeEnabled { return 20 }
+        return PowerSource.current()?.onAC == false ? 10 : 5
+    }
+
+    /// The first reading after a pause. Rates are measured between two readings, so after a
+    /// gap the first one only sets the starting point and the real one follows a second later.
+    private func begin() {
+        let gap = ProcessInfo.processInfo.systemUptime - lastSampled
+        guard gap > 10 else {
+            sample()
+            return
+        }
+        if gap > 30 {
+            cpuHistory = []
+            gpuHistory = []
+            memoryHistory = []
+            temperatureHistory = []
+            downloadHistory = []
+        }
+        sample(publishing: false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            MainActor.assumeIsolated { self?.sample() }
         }
     }
 
-    private func sample() {
-        guard !sampling else { return }
+    private func tick() {
+        // A safety net in case a window vanished without telling anyone.
+        if activeNeed != .glance, !Visibility.isLooking {
+            reschedule()
+            return
+        }
+        sample()
+    }
+
+    private func sample(publishing: Bool = true) {
+        guard !sampling, let need = activeNeed else { return }
         sampling = true
-        let detailed = clients.values.contains(true)
+        lastSampled = ProcessInfo.processInfo.systemUptime
         let sampler = self.sampler
         queue.async {
-            let snapshot = sampler.sample(detailed: detailed)
+            let snapshot = sampler.sample(need)
             DispatchQueue.main.async { [weak self] in
-                MainActor.assumeIsolated { self?.publish(snapshot) }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.sampling = false
+                    if publishing { self.publish(snapshot, need: need) }
+                }
             }
         }
     }
 
-    private func publish(_ new: SystemSnapshot) {
-        sampling = false
+    private func publish(_ new: SystemSnapshot, need: Need) {
         snapshot = new
+        // The charts only fill while a window is open; the menu bar readout doesn't need them.
+        guard need != .glance else { return }
         append(new.cpu, to: &cpuHistory)
         append(new.gpu ?? 0, to: &gpuHistory)
         append(new.memoryFraction, to: &memoryHistory)
@@ -238,6 +332,7 @@ private final class Sampler {
     private let host = mach_host_self()
     private let pageSize = UInt64(getpagesize())
     private var previousCores: [(busy: UInt64, total: UInt64, user: UInt64, system: UInt64)] = []
+    private var previousCoreTime: TimeInterval = 0
     private var previousNetwork: (down: UInt64, up: UInt64, time: TimeInterval)?
     private var previousDisk: (read: UInt64, write: UInt64, time: TimeInterval)?
     private var previousProcesses: [pid_t: UInt64] = [:]
@@ -247,35 +342,59 @@ private final class Sampler {
     private var previousProcessTime: TimeInterval = 0
     /// The temperature keys this Mac actually has, found on the first sample.
     private var temperatureKeys: TemperatureKeys?
+    /// The last reading. Values that change slowly are carried over between readings.
+    private var last = SystemSnapshot()
+    private var readAt: [String: TimeInterval] = [:]
     private let ticksToSeconds: Double = {
         var timebase = mach_timebase_info_data_t()
         mach_timebase_info(&timebase)
         return Double(timebase.numer) / Double(timebase.denom) / 1_000_000_000
     }()
 
-    func sample(detailed: Bool) -> SystemSnapshot {
-        var snapshot = SystemSnapshot()
-        readCPU(into: &snapshot)
+    /// A rate measured across a gap longer than this would be an average over the pause,
+    /// not what is happening now, so the reading is skipped and the next one counts.
+    private static let longestGap: TimeInterval = 20
+
+    func sample(_ need: SystemMonitor.Need) -> SystemSnapshot {
+        let now = ProcessInfo.processInfo.systemUptime
+        var snapshot = last
+        snapshot.uptime = now
+        snapshot.thermal = ProcessInfo.processInfo.thermalState
+        readCPU(into: &snapshot, now: now)
+        guard need != .glance else {
+            readSensors(into: &snapshot, everything: false)
+            last = snapshot
+            return snapshot
+        }
+
+        // Fast-moving values every time; slow ones only when they're due.
         readMemory(into: &snapshot)
         snapshot.gpu = readGPU()
-        readSensors(into: &snapshot)
-        snapshot.battery = readBattery()
         readNetwork(into: &snapshot)
-        snapshot.thermal = ProcessInfo.processInfo.thermalState
-        if let values = try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]) {
+        if due("sensors", every: 6, now) { readSensors(into: &snapshot, everything: true) }
+        if due("battery", every: 15, now) { snapshot.battery = readBattery() }
+        if due("space", every: 60, now),
+           let values = try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]) {
             snapshot.diskFree = values.volumeAvailableCapacityForImportantUsage
             snapshot.diskTotal = values.volumeTotalCapacity.map(Int64.init)
         }
-        if detailed {
+        if need == .detailed {
             readDisk(into: &snapshot)
             snapshot.topProcesses = readProcesses()
         }
+        last = snapshot
         return snapshot
+    }
+
+    private func due(_ key: String, every seconds: TimeInterval, _ now: TimeInterval) -> Bool {
+        if let last = readAt[key], now - last < seconds - 0.5 { return false }
+        readAt[key] = now
+        return true
     }
 
     // MARK: CPU
 
-    private func readCPU(into snapshot: inout SystemSnapshot) {
+    private func readCPU(into snapshot: inout SystemSnapshot, now: TimeInterval) {
         var count: natural_t = 0
         var info: processor_info_array_t?
         var infoCount: mach_msg_type_number_t = 0
@@ -294,7 +413,7 @@ private final class Sampler {
             current.append((user + system + nice, user + system + nice + idle, user + nice, system))
         }
 
-        if previousCores.count == current.count {
+        if previousCores.count == current.count, now - previousCoreTime < Self.longestGap {
             var busy: UInt64 = 0, total: UInt64 = 0, user: UInt64 = 0, system: UInt64 = 0
             snapshot.cores = zip(current, previousCores).map { now, before in
                 let coreBusy = now.busy &- before.busy
@@ -310,10 +429,11 @@ private final class Sampler {
                 snapshot.cpuUser = Double(user) / Double(total)
                 snapshot.cpuSystem = Double(system) / Double(total)
             }
-        } else {
+        } else if snapshot.cores.count != current.count {
             snapshot.cores = Array(repeating: 0, count: current.count)
         }
         previousCores = current
+        previousCoreTime = now
     }
 
     // MARK: Memory
@@ -365,8 +485,10 @@ private final class Sampler {
 
     // MARK: Sensors
 
-    private func readSensors(into snapshot: inout SystemSnapshot) {
+    /// Chip temperatures, and with `everything` also graphics temperature, power and fans.
+    private func readSensors(into snapshot: inout SystemSnapshot, everything: Bool) {
         let smc = SMC.shared
+        var cpuTemperature: Double?
         if smc.isAvailable {
             let keys = resolvedTemperatureKeys(smc)
             func readings(_ list: [String]) -> [Double] {
@@ -376,26 +498,28 @@ private final class Sampler {
             let efficiency = readings(keys.efficiencyCores)
             snapshot.performanceCoreTemperature = Self.average(performance)
             snapshot.efficiencyCoreTemperature = Self.average(efficiency)
-            snapshot.cpuTemperature = Self.average(performance + efficiency)
+            cpuTemperature = Self.average(performance + efficiency)
             snapshot.hottestCoreTemperature = (performance + efficiency).max()
-            snapshot.gpuTemperature = Self.average(readings(keys.gpu))
-            if let power = smc.value(SMCKeys.systemPower), power > 0.1, power < 500 { snapshot.systemPower = power }
 
-            let fanCount = Int(smc.value(SMCKeys.fanCount) ?? 0)
-            snapshot.hasFans = fanCount > 0
-            snapshot.fans = (0..<min(fanCount, 4)).compactMap { index in
-                guard let rpm = smc.value(SMCKeys.fanActual(index)) else { return nil }
-                return FanReading(
-                    id: index,
-                    rpm: max(rpm, 0),
-                    minimum: smc.value(SMCKeys.fanMinimum(index)) ?? 0,
-                    maximum: smc.value(SMCKeys.fanMaximum(index)) ?? 0
-                )
+            if everything {
+                snapshot.gpuTemperature = Self.average(readings(keys.gpu))
+                let power = smc.value(SMCKeys.systemPower)
+                snapshot.systemPower = power.flatMap { $0 > 0.1 && $0 < 500 ? $0 : nil }
+
+                let fanCount = Int(smc.value(SMCKeys.fanCount) ?? 0)
+                snapshot.hasFans = fanCount > 0
+                snapshot.fans = (0..<min(fanCount, 4)).compactMap { index in
+                    guard let rpm = smc.value(SMCKeys.fanActual(index)) else { return nil }
+                    return FanReading(
+                        id: index,
+                        rpm: max(rpm, 0),
+                        minimum: smc.value(SMCKeys.fanMinimum(index)) ?? 0,
+                        maximum: smc.value(SMCKeys.fanMaximum(index)) ?? 0
+                    )
+                }
             }
         }
-        if snapshot.cpuTemperature == nil {
-            snapshot.cpuTemperature = HIDSensors.shared.chipTemperature()
-        }
+        snapshot.cpuTemperature = cpuTemperature ?? HIDSensors.shared.chipTemperature()
     }
 
     /// Keeps only the keys that answer with a real temperature on this Mac.
@@ -428,37 +552,18 @@ private final class Sampler {
     // MARK: Battery
 
     private func readBattery() -> BatteryHealth? {
-        guard let status = PowerSource.current() else { return nil }
+        guard let reading = BatteryReader.read() else { return nil }
         var health = BatteryHealth(
-            percent: status.percent,
-            isCharging: status.isCharging,
-            onAC: status.onAC,
-            minutesRemaining: status.minutesRemaining
+            percent: reading.percent,
+            isCharging: reading.isCharging,
+            onAC: reading.onAC,
+            minutesRemaining: reading.minutesRemaining
         )
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("AppleSmartBattery"))
-        guard service != 0 else { return health }
-        defer { IOObjectRelease(service) }
-        var unmanaged: Unmanaged<CFMutableDictionary>?
-        guard IORegistryEntryCreateCFProperties(service, &unmanaged, kCFAllocatorDefault, 0) == kIOReturnSuccess,
-              let properties = unmanaged?.takeRetainedValue() as? [String: Any] else { return health }
-
-        func number(_ key: String) -> NSNumber? { properties[key] as? NSNumber }
-        health.cycleCount = number("CycleCount")?.intValue
-        if let design = number("DesignCapacity")?.doubleValue, design > 0,
-           let maximum = (number("AppleRawMaxCapacity") ?? number("NominalChargeCapacity"))?.doubleValue {
-            health.healthPercent = Int((maximum / design * 100).rounded())
-        }
-        if let temperature = number("Temperature")?.doubleValue, temperature > 0 {
-            health.temperature = temperature / 100
-        }
-        if let voltage = number("Voltage")?.doubleValue,
-           let amperage = (number("InstantAmperage") ?? number("Amperage"))?.int64Value {
-            let watts = voltage * Double(amperage) / 1_000_000
-            if abs(watts) > 0.05 { health.power = watts }
-        }
-        if let adapter = IOPSCopyExternalPowerAdapterDetails()?.takeRetainedValue() as? [String: Any] {
-            health.adapterWatts = adapter[kIOPSPowerAdapterWattsKey] as? Int
-        }
+        health.healthPercent = reading.healthPercent
+        health.cycleCount = reading.cycleCount
+        health.temperature = reading.temperature
+        if let watts = reading.watts, abs(watts) > 0.05 { health.power = watts }
+        health.adapterWatts = reading.adapterWatts
         return health
     }
 
@@ -497,9 +602,13 @@ private final class Sampler {
         }
 
         let now = ProcessInfo.processInfo.systemUptime
-        if let previous = previousNetwork, now > previous.time, down >= previous.down, up >= previous.up {
+        if let previous = previousNetwork, now > previous.time, now - previous.time < Self.longestGap,
+           down >= previous.down, up >= previous.up {
             snapshot.networkDown = Double(down - previous.down) / (now - previous.time)
             snapshot.networkUp = Double(up - previous.up) / (now - previous.time)
+        } else {
+            snapshot.networkDown = 0
+            snapshot.networkUp = 0
         }
         previousNetwork = (down, up, now)
     }
@@ -518,9 +627,13 @@ private final class Sampler {
             write += (stats["Bytes (Write)"] as? NSNumber)?.uint64Value ?? 0
         }
         let now = ProcessInfo.processInfo.systemUptime
-        if let previous = previousDisk, now > previous.time, read >= previous.read, write >= previous.write {
+        if let previous = previousDisk, now > previous.time, now - previous.time < Self.longestGap,
+           read >= previous.read, write >= previous.write {
             snapshot.diskRead = Double(read - previous.read) / (now - previous.time)
             snapshot.diskWrite = Double(write - previous.write) / (now - previous.time)
+        } else {
+            snapshot.diskRead = 0
+            snapshot.diskWrite = 0
         }
         previousDisk = (read, write, now)
     }
@@ -549,7 +662,7 @@ private final class Sampler {
             guard result == 0 else { continue }
             let total = info.ri_user_time &+ info.ri_system_time
             times[pid] = total
-            guard previousProcessTime > 0, elapsed > 0, let before = previousProcesses[pid], total > before else { continue }
+            guard previousProcessTime > 0, elapsed > 0, elapsed < Self.longestGap, let before = previousProcesses[pid], total > before else { continue }
             busy.append((pid, Double(total - before) * ticksToSeconds / elapsed, info.ri_phys_footprint))
         }
         previousProcesses = times

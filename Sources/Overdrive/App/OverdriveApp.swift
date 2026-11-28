@@ -10,17 +10,25 @@ struct OverdriveApp: App {
     @StateObject private var displays = DisplayManager()
     @StateObject private var monitor = SystemMonitor()
     @StateObject private var tools = ToolsManager()
+    @StateObject private var usage = BatteryUsage()
     @AppStorage(SettingsKey.showMenuBarIcon) private var showMenuBarIcon = true
 
     init() {
         // An update from Bassline 1.x lands as Bassline.app; rename and relaunch first.
         if LegacyMigration.runIfNeeded() { exit(0) }
+        // Version 2.0 had a single switch for the CPU and temperature readout.
+        let defaults = UserDefaults.standard
+        defaults.register(defaults: [SettingsKey.batteryTracking: true, SettingsKey.restWhenQuiet: true])
+        if defaults.object(forKey: SettingsKey.menuBarReadout) == nil, defaults.bool(forKey: SettingsKey.menuBarStats) {
+            defaults.set(MenuBarReadout.system.rawValue, forKey: SettingsKey.menuBarReadout)
+        }
     }
 
     var body: some Scene {
         Window("Overdrive", id: "main") {
             ContentView()
                 .environmentObjects(model, updater, battery, displays, monitor, tools)
+                .environmentObject(usage)
                 .frame(minWidth: 940, minHeight: 700)
                 .task {
                     updater.checkIfDue()
@@ -29,16 +37,18 @@ struct OverdriveApp: App {
         }
         .defaultSize(width: 1080, height: 820)
         .windowToolbarStyle(.unified)
-        .commands { OverdriveCommands(model: model, displays: displays, tools: tools) }
+        .commands { OverdriveCommands(model: model, displays: displays, tools: tools, usage: usage) }
 
         Settings {
             SettingsView()
                 .environmentObjects(model, updater, battery, displays, monitor, tools)
+                .environmentObject(usage)
         }
 
         MenuBarExtra(isInserted: $showMenuBarIcon) {
             MenuBarPanel()
                 .environmentObjects(model, updater, battery, displays, monitor, tools)
+                .environmentObject(usage)
                 .task {
                     updater.checkIfDue()
                     appDelegate.displays = displays
@@ -46,6 +56,7 @@ struct OverdriveApp: App {
         } label: {
             MenuBarLabel()
                 .environmentObject(monitor)
+                .environmentObject(usage)
         }
         .menuBarExtraStyle(.window)
     }
@@ -65,27 +76,54 @@ extension View {
     }
 }
 
-/// The menu bar icon, optionally with live CPU and temperature next to it.
+/// What the menu bar item shows next to (or instead of) Overdrive's icon.
+enum MenuBarReadout: String, CaseIterable, Identifiable {
+    case icon, system, battery
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .icon: "Icon only"
+        case .system: "CPU and temperature"
+        case .battery: "Battery use"
+        }
+    }
+}
+
+/// The menu bar item: the icon alone, or a small live readout.
 struct MenuBarLabel: View {
     @EnvironmentObject private var monitor: SystemMonitor
-    @AppStorage(SettingsKey.menuBarStats) private var showStats = false
+    @EnvironmentObject private var usage: BatteryUsage
+    @AppStorage(SettingsKey.menuBarReadout) private var readoutName = MenuBarReadout.icon.rawValue
+
+    private var readout: MenuBarReadout { MenuBarReadout(rawValue: readoutName) ?? .icon }
 
     var body: some View {
         Group {
-            if showStats {
-                let s = monitor.snapshot
+            switch readout {
+            case .icon:
+                Image(systemName: "slider.vertical.3")
+            case .system:
                 HStack(spacing: 4) {
                     Image(systemName: "gauge.with.dots.needle.50percent")
-                    Text(statsText(s)).monospacedDigit()
+                    Text(statsText(monitor.snapshot)).monospacedDigit()
                 }
-            } else {
-                Image(systemName: "slider.vertical.3")
+            case .battery:
+                HStack(spacing: 4) {
+                    Image(systemName: batterySymbol)
+                    Text(batteryText).monospacedDigit()
+                }
             }
         }
-        .onAppear { if showStats { monitor.start("menubar-label") } }
-        .onChange(of: showStats) { _, on in
-            if on { monitor.start("menubar-label") } else { monitor.stop("menubar-label") }
-        }
+        .onAppear { apply(readout) }
+        .onChange(of: readoutName) { _, _ in apply(readout) }
+    }
+
+    /// Only the readout that is showing gets measured.
+    private func apply(_ readout: MenuBarReadout) {
+        if readout == .system { monitor.start("menubar-label", .glance) } else { monitor.stop("menubar-label") }
+        if readout == .battery { usage.start("menubar-label", needsWindow: false) } else { usage.stop("menubar-label") }
     }
 
     private func statsText(_ s: SystemSnapshot) -> String {
@@ -93,12 +131,29 @@ struct MenuBarLabel: View {
         if let temperature = s.cpuTemperature { text += " " + Format.temperature(temperature) }
         return text
     }
+
+    private var batterySymbol: String {
+        guard let reading = usage.reading else { return "bolt" }
+        return reading.onAC ? "bolt.fill" : BatteryLabel.symbol(reading.percent)
+    }
+
+    /// The drain rate on battery, the charge level on the charger.
+    private var batteryText: String {
+        guard let reading = usage.reading else {
+            return usage.usage.totalWatts.map(Format.watts) ?? "—"
+        }
+        if !reading.onAC, let total = usage.usage.totalWatts, let rate = usage.usage.rate(total) {
+            return BatteryUsage.formatRate(rate)
+        }
+        return "\(reading.percent)%"
+    }
 }
 
 struct OverdriveCommands: Commands {
     let model: SoundModel
     let displays: DisplayManager
     let tools: ToolsManager
+    let usage: BatteryUsage
 
     var body: some Commands {
         CommandMenu("Go") {
@@ -118,6 +173,8 @@ struct OverdriveCommands: Commands {
                 .keyboardShortcut("4", modifiers: .command)
             Button("Tools") { model.selectedProfileID = Page.tools }
                 .keyboardShortcut("5", modifiers: .command)
+            Button("Battery") { model.selectedProfileID = Page.battery }
+                .keyboardShortcut("6", modifiers: .command)
         }
         CommandMenu("Controls") {
             Button("Turn Equalizer On or Off") { model.toggleActiveEQ() }
@@ -137,6 +194,8 @@ struct OverdriveCommands: Commands {
             .keyboardShortcut("k", modifiers: [.command, .option])
             Button("Mute or Unmute Microphone") { tools.setMicMuted(!tools.isMicMuted) }
                 .keyboardShortcut("m", modifiers: [.command, .option])
+            Button("Low Power Mode On or Off") { usage.setLowPowerMode(!usage.isLowPowerMode) }
+                .keyboardShortcut("l", modifiers: [.command, .option])
         }
     }
 }
@@ -199,6 +258,7 @@ extension SoundModel {
         if isPlaying(profile) {
             if case .failed(let message) = engineStatus, profile.isEnabled { return .failed(message) }
             if case .unsupported = engineStatus { return .unsupported }
+            if isResting, profile.isEnabled, !profile.isFlat { return .resting }
             return isProcessing(profile) ? .equalizing : .playingWithoutEQ
         }
         return isConnected(profile) ? .connected : .disconnected
@@ -206,12 +266,13 @@ extension SoundModel {
 }
 
 enum DeviceStatus: Equatable {
-    case equalizing, playingWithoutEQ, connected, disconnected, unsupported
+    case equalizing, resting, playingWithoutEQ, connected, disconnected, unsupported
     case failed(String)
 
     var title: String {
         switch self {
         case .equalizing: "Equalizing now"
+        case .resting: "EQ ready, nothing is playing"
         case .playingWithoutEQ: "Playing without EQ"
         case .connected: "Connected, not the sound output"
         case .disconnected: "Not connected"
@@ -223,6 +284,7 @@ enum DeviceStatus: Equatable {
     var shortTitle: String {
         switch self {
         case .equalizing: "EQ On"
+        case .resting: "EQ Ready"
         case .playingWithoutEQ: "EQ Off"
         case .connected: "Connected"
         case .disconnected: "Not connected"
@@ -233,7 +295,7 @@ enum DeviceStatus: Equatable {
 
     var color: Color {
         switch self {
-        case .equalizing: .green
+        case .equalizing, .resting: .green
         case .playingWithoutEQ, .connected: .secondary
         case .disconnected: .secondary.opacity(0.6)
         case .unsupported, .failed: .orange

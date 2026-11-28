@@ -6,6 +6,8 @@ import Foundation
 enum EngineStatus: Equatable {
     case idle
     case running(deviceName: String)
+    /// Set up for this device, but resting because nothing is playing.
+    case resting(deviceName: String)
     case failed(String)
     case unsupported
 }
@@ -30,6 +32,11 @@ enum SettingsKey {
     static let boostEnabled = "displayBoostEnabled"
     static let boostBatteryFloor = "displayBoostBatteryFloor"
     static let keepAwakeAllowsDisplaySleep = "keepAwakeAllowsDisplaySleep"
+    static let restWhenQuiet = "eqRestsWhenQuiet"
+    static let menuBarReadout = "menuBarReadout"
+    static let batteryTracking = "batteryTracksInBackground"
+    static let batteryTheme = "batteryTheme"
+    static let batteryCustomAgents = "batteryCustomAgents"
 }
 
 @MainActor
@@ -59,11 +66,22 @@ final class SoundModel: ObservableObject {
     @Published private(set) var audioApps: [AudioApp] = []
     /// Per-app volume and EQ choices, by app key.
     @Published private(set) var appRules: [String: AppRule] = [:]
+    /// True while the EQ is set up for the current device but resting because nothing is
+    /// playing. The audio stream is closed, so the Mac and the headphones can go idle.
+    @Published private(set) var isResting = false
 
     let engine = SystemEQEngine()
     private let storageKey = "profiles.v1"
     private var saveWork: DispatchWorkItem?
     private var pendingStop: Task<Void, Never>?
+    private var quietTimer: Timer?
+    private var quietSince: Date?
+    /// Set when the device stayed busy after a rest, so resting isn't tried again until
+    /// something has played.
+    private var restBlocked = false
+    private var restCheck: Task<Void, Never>?
+    /// Devices that already tell us when something starts playing through them.
+    private var soundWatchers: Set<AudioObjectID> = []
 
     init() {
         let defaults = UserDefaults.standard
@@ -74,6 +92,8 @@ final class SoundModel: ObservableObject {
             SettingsKey.openWindowAtLaunch: true,
             SettingsKey.autoCheckUpdates: true,
             SettingsKey.showSpectrum: true,
+            SettingsKey.restWhenQuiet: true,
+            SettingsKey.batteryTracking: true,
         ])
 
         profiles = Self.loadProfiles(key: storageKey)
@@ -135,6 +155,9 @@ final class SoundModel: ObservableObject {
     }
 
     var limiterEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKey.limiter) }
+
+    /// Whether the equalizer closes its audio stream while nothing is playing.
+    var restsWhenQuiet: Bool { UserDefaults.standard.bool(forKey: SettingsKey.restWhenQuiet) }
 
     func profile(id: String?) -> DeviceProfile? {
         profiles.first { $0.id == id }
@@ -296,6 +319,16 @@ final class SoundModel: ObservableObject {
         pushSettings()
     }
 
+    /// Call after "Rest while nothing is playing" is switched on or off.
+    func restPreferenceChanged() {
+        if restsWhenQuiet {
+            if engine.isRunning { startQuietWatch() }
+        } else {
+            stopQuietWatch()
+            wake()
+        }
+    }
+
     // MARK: - Multi-Output
 
     /// Everything the Mac is playing through: the sound output first, then any extras.
@@ -428,6 +461,7 @@ final class SoundModel: ObservableObject {
     }
 
     func refreshApps() {
+        if isResting, HAL.isAnyOtherProcessPlaying() { wake() }
         let apps = AudioAppScanner.scan()
         guard apps != audioApps else { return }
         audioApps = apps
@@ -461,6 +495,7 @@ final class SoundModel: ObservableObject {
 
     private func refreshDevices() {
         connectedDevices = HAL.outputDevices()
+        soundWatchers.formIntersection(HAL.allDeviceIDs())
         var changed = false
         for device in connectedDevices {
             if let index = profiles.firstIndex(where: { $0.id == profileID(for: device) }) {
@@ -496,7 +531,7 @@ final class SoundModel: ObservableObject {
 
     /// Starts, restarts, or stops the engine to match what should be playing. Cheap to call
     /// repeatedly: when nothing changed it only refreshes the filter settings.
-    private func applyEngineState(isRetry: Bool = false, forceRestart: Bool = false) {
+    private func applyEngineState(attempt: Int = 0, forceRestart: Bool = false) {
         guard SystemEQEngine.isSupported else {
             engineStatus = .unsupported
             return
@@ -507,6 +542,8 @@ final class SoundModel: ObservableObject {
         pendingStop?.cancel()
         pendingStop = nil
         guard needsEngine, let primary = group.first else {
+            endRest()
+            stopQuietWatch()
             if engine.isRunning, engine.runningDeviceUIDs == group.map(\.uid) {
                 // Same device, EQ just went flat or off: pass audio through for a moment
                 // before stopping, so dragging a band through 0 dB doesn't restart the engine.
@@ -525,9 +562,20 @@ final class SoundModel: ObservableObject {
         }
         let statusName = group.count > 1 ? "\(group.count) devices" : (activeProfile?.displayName ?? primary.name)
 
+        if isResting {
+            // Nothing was playing. Stay asleep unless that changed or resting was switched off.
+            if restsWhenQuiet, !forceRestart, !HAL.isAnyOtherProcessPlaying() {
+                watchForSound(on: group)
+                engineStatus = .resting(deviceName: statusName)
+                return
+            }
+            endRest()
+        }
+
         if !forceRestart, engine.isRunning, engine.runningDeviceUIDs == group.map(\.uid), engine.runningAppTaps == appTaps {
             pushSettings()
             engineStatus = .running(deviceName: statusName)
+            startQuietWatch()
             return
         }
 
@@ -536,16 +584,132 @@ final class SoundModel: ObservableObject {
             try engine.start(on: group, appTaps: appTaps)
             pushSettings() // routes and the real sample rate are known now
             engineStatus = .running(deviceName: statusName)
+            startQuietWatch()
         } catch {
             engineStatus = .failed(error.localizedDescription)
-            // Bluetooth devices sometimes need a moment after connecting.
-            if !isRetry {
+            stopQuietWatch()
+            // A device that has only just connected or started playing can need a moment,
+            // so try a few more times, a little further apart each time.
+            if attempt < 3 {
                 Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .seconds(1))
-                    guard let self, self.currentOutput == primary else { return }
-                    self.applyEngineState(isRetry: true)
+                    try? await Task.sleep(for: .seconds(Double(attempt + 1)))
+                    guard let self, self.currentOutput == primary, !self.engine.isRunning, !self.isResting else { return }
+                    self.applyEngineState(attempt: attempt + 1)
                 }
             }
+        }
+    }
+
+    // MARK: - Resting while nothing plays
+
+    // A running audio stream keeps the sound hardware powered, keeps Bluetooth headphones
+    // streaming silence and stops the Mac from going to sleep by itself. So while no app is
+    // playing anything the engine closes its stream, and opens it again the moment the
+    // output device reports that something started.
+
+    private func startQuietWatch() {
+        guard restsWhenQuiet else {
+            stopQuietWatch()
+            return
+        }
+        guard quietTimer == nil else { return }
+        quietSince = nil
+        let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkForQuiet() }
+        }
+        timer.tolerance = 3
+        RunLoop.main.add(timer, forMode: .common)
+        quietTimer = timer
+    }
+
+    private func stopQuietWatch() {
+        quietTimer?.invalidate()
+        quietTimer = nil
+        quietSince = nil
+    }
+
+    /// Runs every ten seconds while the engine is on. After about half a minute with no app
+    /// playing, the engine rests.
+    private func checkForQuiet() {
+        guard engine.isRunning, restsWhenQuiet else {
+            stopQuietWatch()
+            return
+        }
+        if HAL.isAnyOtherProcessPlaying() {
+            quietSince = nil
+            restBlocked = false
+            return
+        }
+        guard !restBlocked else { return }
+        guard let quietSince else {
+            self.quietSince = Date()
+            return
+        }
+        if Date().timeIntervalSince(quietSince) >= 20 { rest() }
+    }
+
+    private func rest() {
+        let group = activeGroup
+        guard engine.isRunning, let primary = group.first else { return }
+        stopQuietWatch()
+        engine.stop()
+        isResting = true
+        let statusName = group.count > 1 ? "\(group.count) devices" : (activeProfile?.displayName ?? primary.name)
+        engineStatus = .resting(deviceName: statusName)
+        watchForSound(on: group)
+        confirmQuiet(checkingAfter: [3])
+    }
+
+    /// Opens the audio stream again after a rest.
+    private func wake() {
+        guard isResting else { return }
+        endRest()
+        applyEngineState()
+    }
+
+    private func endRest() {
+        restCheck?.cancel()
+        restCheck = nil
+        isResting = false
+    }
+
+    private func watchForSound(on devices: [OutputDevice]) {
+        for device in devices where !soundWatchers.contains(device.id) {
+            let watching = HAL.observe(device.id, kAudioDevicePropertyDeviceIsRunningSomewhere) { [weak self] in
+                Task { @MainActor in self?.deviceActivityChanged() }
+            }
+            if watching { soundWatchers.insert(device.id) }
+        }
+    }
+
+    /// The output device started or stopped somewhere on the Mac.
+    private func deviceActivityChanged() {
+        guard isResting else { return }
+        if HAL.isAnyOtherProcessPlaying() {
+            wake()
+        } else {
+            confirmQuiet(checkingAfter: [0.3, 0.7, 2])
+        }
+    }
+
+    /// Looks again after each delay. If an app turns out to be playing, the engine wakes. If
+    /// none is but the device is still running at the end, something we can't see is using it,
+    /// so the engine wakes and stays on until an app has played and stopped again.
+    private func confirmQuiet(checkingAfter delays: [Double]) {
+        restCheck?.cancel()
+        restCheck = Task { @MainActor [weak self] in
+            for delay in delays {
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self, !Task.isCancelled, self.isResting else { return }
+                if HAL.isAnyOtherProcessPlaying() {
+                    self.wake()
+                    return
+                }
+            }
+            guard let self, !Task.isCancelled, self.isResting,
+                  let primary = self.activeGroup.first, HAL.isRunningSomewhere(primary.id) else { return }
+            self.restBlocked = true
+            self.wake()
         }
     }
 

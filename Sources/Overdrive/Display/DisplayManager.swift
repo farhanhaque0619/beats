@@ -161,8 +161,27 @@ final class DisplayManager: ObservableObject {
                 MainActor.assumeIsolated { self?.screensChanged() }
             })
         }
-        safetyTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.periodicCheck() }
+        // The battery tells us when its level or the charger changes, so nothing polls for it.
+        observers.append(center.addObserver(forName: PowerSource.didChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkSafety() }
+        })
+        PowerSource.startNotifications()
+    }
+
+    /// The only timer here re-applies the colour table if something reset it, so it runs just
+    /// while a boost or dimming is actually applied, and not at all otherwise.
+    private func updateSafetyTimer() {
+        let needed = !appliedFactors.isEmpty
+        if needed, safetyTimer == nil {
+            let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.periodicCheck() }
+            }
+            timer.tolerance = 10
+            RunLoop.main.add(timer, forMode: .common)
+            safetyTimer = timer
+        } else if !needed, let timer = safetyTimer {
+            timer.invalidate()
+            safetyTimer = nil
         }
     }
 
@@ -210,6 +229,7 @@ final class DisplayManager: ObservableObject {
         if !appliedFactors.isEmpty { CGDisplayRestoreColorSyncSettings() }
         appliedFactors = [:]
         baseTables = [:]
+        updateSafetyTimer()
     }
 
     // MARK: - Resolution
@@ -280,7 +300,6 @@ final class DisplayManager: ObservableObject {
             apply()
             break
         }
-        refreshBrightness()
     }
 
     private func checkSafety(applyChanges: Bool = true) {
@@ -289,7 +308,7 @@ final class DisplayManager: ObservableObject {
         if thermal == .serious || thermal == .critical {
             reason = "Paused while your Mac cools down"
         } else if batteryFloor > 0, let battery = PowerSource.current(), !battery.onAC, battery.percent <= batteryFloor {
-            reason = "Paused because the battery is below \(batteryFloor)%"
+            reason = batteryFloor >= 100 ? "Paused while on battery power" : "Paused because the battery is below \(batteryFloor)%"
         }
         guard reason != boostPausedReason else { return }
         boostPausedReason = reason
@@ -303,6 +322,7 @@ final class DisplayManager: ObservableObject {
     }
 
     private func apply() {
+        defer { updateSafetyTimer() }
         var factors: [CGDirectDisplayID: Float] = [:]
         for display in displays {
             var factor = dimLevels[display.id] ?? 1

@@ -16,7 +16,7 @@ struct PerformanceView: View {
                     MetricDetailView(metric: metric)
                 }
         }
-        .onAppear { monitor.start("performance", detailed: true) }
+        .onAppear { monitor.start("performance", .detailed) }
         .onDisappear {
             monitor.stop("performance")
             monitor.focusedMetric = nil
@@ -167,7 +167,7 @@ private struct CPUDetail: View {
                     }
                 }
                 .frame(height: 48)
-                .animation(.smooth(duration: 0.5), value: s.cores)
+                .animation(.smooth(duration: 0.3), value: s.cores)
                 Text(coreSummary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -315,9 +315,17 @@ private struct HeatDetail: View {
 }
 
 private struct PowerDetail: View {
+    @EnvironmentObject private var sound: SoundModel
     let s: SystemSnapshot
 
     var body: some View {
+        Button {
+            sound.selectedProfileID = Page.battery
+        } label: {
+            Label("See which apps are using it", systemImage: "arrow.right.circle")
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 6)
         if let battery = s.battery {
             HStack(alignment: .top, spacing: 16) {
                 Card(title: "Battery", symbol: battery.isCharging ? "battery.100percent.bolt" : "battery.75percent") {
@@ -436,7 +444,7 @@ private struct AppsDetail: View {
 
     var body: some View {
         Card(title: "Right Now", symbol: "list.number",
-             info: "CPU is shown as a share of one core: 100% means one core fully busy, so busy apps can go past 100%. Overdrive measures your whole Mac every two seconds while this page is open, which uses a little CPU itself.") {
+             info: "CPU is shown as a share of one core: 100% means one core fully busy, so busy apps can go past 100%. Overdrive measures your whole Mac every three seconds while this page is on screen, which uses a little CPU itself. It stops when you leave the page or cover the window.") {
             if s.topProcesses.isEmpty {
                 Text("Measuring…").foregroundStyle(.secondary)
             } else {

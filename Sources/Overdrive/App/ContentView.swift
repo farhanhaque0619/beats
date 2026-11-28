@@ -43,6 +43,7 @@ struct ContentView: View {
         case .some(Page.display): DisplayView()
         case .some(Page.performance): PerformanceView()
         case .some(Page.tools): ToolsView()
+        case .some(Page.battery): BatteryView()
         case .some(SoundModel.appsSelectionID): AppsView()
         case .some(SoundModel.groupSelectionID): GroupView()
         case let id? where model.profile(id: id) != nil: ProfileDetailView(profileID: id)
@@ -60,6 +61,7 @@ private struct Sidebar: View {
     @EnvironmentObject private var model: SoundModel
     @EnvironmentObject private var displays: DisplayManager
     @EnvironmentObject private var tools: ToolsManager
+    @EnvironmentObject private var usage: BatteryUsage
     @AppStorage("sidebarSoundExpanded") private var soundExpanded = true
     @AppStorage("sidebarSavedExpanded") private var savedExpanded = false
 
@@ -93,6 +95,7 @@ private struct Sidebar: View {
                 NavRow(title: "Displays", symbol: "sun.max", subtitle: displaySubtitle).tag(Page.display)
             }
             Section("System") {
+                NavRow(title: "Battery", symbol: "battery.75percent", subtitle: batterySubtitle).tag(Page.battery)
                 NavRow(title: "Performance", symbol: "gauge.with.dots.needle.50percent", subtitle: "CPU, memory, heat, battery").tag(Page.performance)
                 NavRow(title: "Tools", symbol: "wrench.and.screwdriver", subtitle: tools.isKeepingAwake ? "Keeping your Mac awake" : "Keep awake, Finder, quick fixes").tag(Page.tools)
             }
@@ -103,6 +106,14 @@ private struct Sidebar: View {
             EngineFooter()
                 .padding(10)
         }
+    }
+
+    private var batterySubtitle: String {
+        guard let reading = usage.reading else { return "What each app is using" }
+        if reading.isCharging { return "Charging · \(reading.percent)%" }
+        if reading.onAC { return "Plugged in · \(reading.percent)%" }
+        if let minutes = usage.minutesLeft { return "\(reading.percent)% · \(Format.minutes(minutes)) left" }
+        return "\(reading.percent)% on battery"
     }
 
     private var displaySubtitle: String {
@@ -150,7 +161,6 @@ private struct MultiOutputRow: View {
             if model.isGroupActive {
                 Image(systemName: "dot.radiowaves.left.and.right")
                     .foregroundStyle(Color.multiOutput)
-                    .symbolEffect(.variableColor.iterative, options: .repeating)
                     .transition(.scale.combined(with: .opacity))
             }
         }
@@ -209,7 +219,6 @@ private struct DeviceRow: View {
             if status == .equalizing {
                 Image(systemName: "waveform")
                     .foregroundStyle(profile.tint)
-                    .symbolEffect(.variableColor.iterative, options: .repeating)
                     .help("Equalizing now")
                     .transition(.scale.combined(with: .opacity))
             }
@@ -248,6 +257,7 @@ private struct DeviceRow: View {
     private func rowSubtitle(_ status: DeviceStatus) -> String {
         switch status {
         case .equalizing: return "Equalizing · \(profile.presetName)"
+        case .resting: return "Ready · \(profile.presetName)"
         case .playingWithoutEQ: return profile.isEnabled ? "Playing · Flat" : "Playing · EQ off"
         default: return status.shortTitle
         }
@@ -262,7 +272,6 @@ private struct EngineFooter: View {
             Image(systemName: "circle.fill")
                 .font(.system(size: 8))
                 .foregroundStyle(dotColor)
-                .symbolEffect(.pulse, options: .repeating, isActive: isRunning)
             VStack(alignment: .leading, spacing: 0) {
                 Text(title).font(.callout.weight(.medium))
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -275,14 +284,9 @@ private struct EngineFooter: View {
         .animation(.smooth(duration: 0.3), value: model.engineStatus)
     }
 
-    private var isRunning: Bool {
-        if case .running = model.engineStatus { return true }
-        return false
-    }
-
     private var dotColor: Color {
         switch model.engineStatus {
-        case .running: .green
+        case .running, .resting: .green
         case .idle: .gray
         case .failed, .unsupported: .orange
         }
@@ -291,6 +295,7 @@ private struct EngineFooter: View {
     private var title: String {
         switch model.engineStatus {
         case .running: "Equalizer on"
+        case .resting: "Equalizer resting"
         case .idle: "Equalizer idle"
         case .failed: "Equalizer stopped"
         case .unsupported: "Unavailable"
@@ -298,6 +303,7 @@ private struct EngineFooter: View {
     }
 
     private var subtitle: String {
-        "Output: \(model.currentOutput?.name ?? "None")"
+        if case .resting = model.engineStatus { return "Starts when something plays" }
+        return "Output: \(model.currentOutput?.name ?? "None")"
     }
 }

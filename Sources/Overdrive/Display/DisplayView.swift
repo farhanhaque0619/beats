@@ -1,7 +1,11 @@
+import Combine
 import SwiftUI
 
 struct DisplayView: View {
     @EnvironmentObject private var displays: DisplayManager
+
+    // Follows the brightness keys, but only while this page can be seen.
+    private let brightnessPoll = Timer.publish(every: 5, tolerance: 2, on: .main, in: .common).autoconnect()
 
     var body: some View {
         PageScroll {
@@ -24,6 +28,9 @@ struct DisplayView: View {
         }
         .navigationTitle("Displays")
         .onAppear { displays.refreshBrightness() }
+        .onReceive(brightnessPoll) { _ in
+            if Visibility.isLooking { displays.refreshBrightness() }
+        }
     }
 }
 

@@ -35,12 +35,15 @@ final class BatteryMonitor: ObservableObject {
     private var isRefreshing = false
     private var lastSoon: Date?
     private var lastRefresh: Date?
+    /// The Bluetooth outputs connected right now. Overdrive's own audio routing changes the
+    /// device list all the time, so only a change in this set counts as "something connected".
+    private var bluetoothDevices: Set<String> = []
 
     init() {
+        bluetoothDevices = Self.connectedBluetoothDevices()
         refreshIfStale()
-        // Headphones that just connected report their battery a few seconds later.
         HAL.observeSystem(kAudioHardwarePropertyDevices) { [weak self] in
-            Task { @MainActor in self?.refreshSoon() }
+            Task { @MainActor in self?.devicesChanged() }
         }
         NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
@@ -92,6 +95,19 @@ final class BatteryMonitor: ObservableObject {
 
     private var hasBluetoothAudio: Bool {
         HAL.outputDevices().contains(where: \.isBluetooth)
+    }
+
+    private static func connectedBluetoothDevices() -> Set<String> {
+        Set(HAL.outputDevices().filter(\.isBluetooth).map(\.uid))
+    }
+
+    private func devicesChanged() {
+        let current = Self.connectedBluetoothDevices()
+        guard current != bluetoothDevices else { return }
+        bluetoothDevices = current
+        // Headphones that just connected report their battery a few seconds later.
+        lastSoon = nil
+        refreshSoon()
     }
 
     nonisolated private static func read() -> [String: BatteryInfo]? {

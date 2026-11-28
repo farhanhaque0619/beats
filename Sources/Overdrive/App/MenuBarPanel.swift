@@ -7,6 +7,7 @@ struct MenuBarPanel: View {
     @EnvironmentObject private var updater: UpdateChecker
     @EnvironmentObject private var battery: BatteryMonitor
     @EnvironmentObject private var usage: BatteryUsage
+    @EnvironmentObject private var monitor: SystemMonitor
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
@@ -57,6 +58,18 @@ struct MenuBarPanel: View {
         .frame(width: 340)
         .tint(Theme.accent)
         .onAppear { battery.refreshIfStale() }
+        // The panel's window is reused, so it is asked directly whether it's showing.
+        // Nothing here is measured once it has closed.
+        .background(WindowWatcher { isShowing in
+            if isShowing {
+                monitor.start("menubar-panel")
+                usage.start("menubar-panel")
+                battery.refreshIfStale()
+            } else {
+                monitor.stop("menubar-panel")
+                usage.stop("menubar-panel")
+            }
+        })
     }
 
     private func showSettings() {

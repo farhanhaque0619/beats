@@ -209,7 +209,7 @@ final class SystemMonitor: ObservableObject {
     private var lastSampled: TimeInterval = 0
 
     init() {
-        Visibility.onChange { [weak self] in self?.reschedule() }
+        Presence.onChange { [weak self] in self?.reschedule() }
         let center = NotificationCenter.default
         for name in [Notification.Name.NSProcessInfoPowerStateDidChange, PowerSource.didChange] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -233,7 +233,7 @@ final class SystemMonitor: ObservableObject {
     /// Starts, slows, speeds up or stops the timer to match who is looking right now.
     private func reschedule() {
         // The menu bar readout is always on screen. Everything else needs a visible window.
-        let looking = Visibility.isLooking
+        let looking = Presence.isLooking
         guard let need = clients.values.filter({ $0 == .glance || looking }).max() else {
             timer?.invalidate()
             timer = nil
@@ -286,7 +286,7 @@ final class SystemMonitor: ObservableObject {
 
     private func tick() {
         // A safety net in case a window vanished without telling anyone.
-        if activeNeed != .glance, !Visibility.isLooking {
+        if activeNeed != .glance, !Presence.isLooking {
             reschedule()
             return
         }
@@ -353,7 +353,7 @@ private final class Sampler {
 
     /// A rate measured across a gap longer than this would be an average over the pause,
     /// not what is happening now, so the reading is skipped and the next one counts.
-    private static let longestGap: TimeInterval = 20
+    private static let longestGap: TimeInterval = 45
 
     func sample(_ need: SystemMonitor.Need) -> SystemSnapshot {
         let now = ProcessInfo.processInfo.systemUptime

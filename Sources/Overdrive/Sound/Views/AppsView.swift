@@ -58,7 +58,7 @@ struct AppsView: View {
         .tint(.appSound)
         .onAppear { model.refreshApps() }
         .onReceive(poll) { _ in
-            if Visibility.isLooking { model.refreshApps() }
+            if Presence.isLooking { model.refreshApps() }
         }
     }
 

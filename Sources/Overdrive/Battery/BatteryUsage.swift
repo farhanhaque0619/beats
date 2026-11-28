@@ -48,6 +48,7 @@ struct PausedOwner: Identifiable, Equatable {
     let id: String
     let name: String
     let bundlePath: String?
+    /// In the order they were stopped. They're woken in reverse.
     let processIDs: [pid_t]
     let until: Date
 }
@@ -113,7 +114,7 @@ final class BatteryUsage: ObservableObject {
         reading = first
 
         // Anything left frozen by a crash gets going again.
-        for pid in defaults.array(forKey: Self.pausedKey) as? [Int] ?? [] { kill(pid_t(pid), SIGCONT) }
+        for pid in (defaults.array(forKey: Self.pausedKey) as? [Int] ?? []).reversed() { kill(pid_t(pid), SIGCONT) }
         defaults.removeObject(forKey: Self.pausedKey)
 
         let stored = BatteryStore.load()
@@ -144,7 +145,7 @@ final class BatteryUsage: ObservableObject {
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.save() }
         }
-        Visibility.onChange { [weak self] in self?.reschedule() }
+        Presence.onChange { [weak self] in self?.reschedule() }
         reschedule()
     }
 
@@ -166,7 +167,7 @@ final class BatteryUsage: ObservableObject {
     }
 
     private func reschedule() {
-        let looking = Visibility.isLooking
+        let looking = Presence.isLooking
         let isWatched = viewers.values.contains { needsWindow in needsWindow && looking }
         let hasReadout = viewers.values.contains(false)
         let onBattery = reading?.onAC == false
@@ -210,7 +211,7 @@ final class BatteryUsage: ObservableObject {
 
     private func tick() {
         // A safety net in case a window vanished without telling anyone.
-        if activeInterval < 30, !Visibility.isLooking {
+        if activeInterval < 30, !Presence.isLooking {
             reschedule()
             return
         }
@@ -272,6 +273,7 @@ final class BatteryUsage: ObservableObject {
         }
 
         // "Right now" is the last minute or so of readings.
+        if elapsed > 150 { window = [] }
         if interval.seconds <= 150 {
             window.append(Slice(seconds: interval.seconds, totalJoules: totalJoules, owners: owners, isMeasured: interval.isMeasured))
             var covered = 0.0
@@ -419,7 +421,15 @@ final class BatteryUsage: ObservableObject {
                 startSession(fresh)
             }
             window = []
+            // The reading in progress spans the change, so it mustn't count toward the session.
+            lastSampleOnBattery = nil
             save()
+        } else if !fresh.onAC, let current = session, current.ended == nil, fresh.percent > current.lastPercent + 1 {
+            // The battery went up without a charger being seen: it was charged while the Mac
+            // slept or Overdrive wasn't running. That's a fresh start.
+            startSession(fresh)
+            window = []
+            lastSampleOnBattery = nil
         }
         if session?.ended == nil, !fresh.onAC {
             session?.lastPercent = fresh.percent
@@ -527,7 +537,7 @@ final class BatteryUsage: ObservableObject {
         let key = owner.id
         let ownID = getpid()
         queue.async {
-            let processIDs = sampler.processIDs(ownedBy: key).filter { $0 > 1 && $0 != ownID }
+            let processIDs = sampler.pauseOrder(for: key).filter { $0 > 1 && $0 != ownID }
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated { self?.freeze(owner, processIDs: processIDs) }
             }
@@ -544,7 +554,7 @@ final class BatteryUsage: ObservableObject {
         // A tiny separate process wakes them up again even if Overdrive quits or crashes.
         let watchdog = Process()
         watchdog.executableURL = URL(fileURLWithPath: "/bin/sh")
-        let list = stopped.map { String($0) }.joined(separator: " ")
+        let list = stopped.reversed().map { String($0) }.joined(separator: " ")
         watchdog.arguments = ["-c", "sleep \(Int(Self.pauseDuration) + 3); kill -CONT \(list)"]
         watchdog.standardInput = FileHandle.nullDevice
         watchdog.standardOutput = FileHandle.nullDevice
@@ -570,7 +580,7 @@ final class BatteryUsage: ObservableObject {
     func resume(_ key: String) {
         guard let index = paused.firstIndex(where: { $0.id == key }) else { return }
         let entry = paused.remove(at: index)
-        for pid in entry.processIDs { kill(pid, SIGCONT) }
+        for pid in entry.processIDs.reversed() { kill(pid, SIGCONT) }
         pauseTimers[key]?.invalidate()
         pauseTimers[key] = nil
         if let watchdog = watchdogs[key], watchdog.isRunning { watchdog.terminate() }
@@ -601,7 +611,7 @@ final class BatteryUsage: ObservableObject {
         let name = owner.name
         let ownID = getpid()
         queue.async {
-            let processIDs = sampler.processIDs(ownedBy: key, rootsOnly: true).filter { $0 > 1 && $0 != ownID }
+            let processIDs = sampler.rootProcessIDs(ownedBy: key).filter { $0 > 1 && $0 != ownID }
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     var asked = 0

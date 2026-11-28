@@ -127,6 +127,7 @@ final class DisplayManager: ObservableObject {
     private var baseTables: [CGDirectDisplayID: GammaTable] = [:]
     private var appliedFactors: [CGDirectDisplayID: Float] = [:]
     private var safetyTimer: Timer?
+    private var lastBatteryFloor = 20
     private var observers: [NSObjectProtocol] = []
 
     var canBoost: Bool { displays.contains(where: \.supportsBoost) }
@@ -166,6 +167,15 @@ final class DisplayManager: ObservableObject {
             MainActor.assumeIsolated { self?.checkSafety() }
         })
         PowerSource.startNotifications()
+        // Picks up a new "pause on battery" level from Settings straight away.
+        lastBatteryFloor = batteryFloor
+        observers.append(center.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.batteryFloor != self.lastBatteryFloor else { return }
+                self.lastBatteryFloor = self.batteryFloor
+                self.checkSafety()
+            }
+        })
     }
 
     /// The only timer here re-applies the colour table if something reset it, so it runs just

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// Knows whether anyone can actually see Overdrive right now.
 ///
@@ -6,7 +7,7 @@ import AppKit
 /// window that is closed, minimised, on another Space or completely covered counts as not
 /// being looked at, and everything that samples the Mac stops until it is visible again.
 @MainActor
-enum Visibility {
+enum Presence {
     private static var handlers: [() -> Void] = []
     private static var isObserving = false
     private static var isPending = false
@@ -59,6 +60,77 @@ enum Visibility {
                 isPending = false
                 for handler in handlers { handler() }
             }
+        }
+    }
+}
+
+/// Reports whether the window a view sits in can be seen.
+///
+/// The menu bar panel's window is kept and reused, so SwiftUI's own appear and disappear
+/// calls can't be relied on to say when it closed. This asks the window itself.
+struct WindowWatcher: NSViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> WatchingView {
+        WatchingView(onChange: onChange)
+    }
+
+    func updateNSView(_ view: WatchingView, context: Context) {
+        view.onChange = onChange
+    }
+
+    final class WatchingView: NSView {
+        var onChange: (Bool) -> Void
+        private var observers: [NSObjectProtocol] = []
+        private var lastReported: Bool?
+
+        init(onChange: @escaping (Bool) -> Void) {
+            self.onChange = onChange
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) {
+            return nil
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            for observer in observers { NotificationCenter.default.removeObserver(observer) }
+            observers = []
+            guard let window else {
+                report(false)
+                return
+            }
+            let names: [Notification.Name] = [
+                NSWindow.didChangeOcclusionStateNotification,
+                NSWindow.didBecomeKeyNotification,
+                NSWindow.didResignKeyNotification,
+                NSWindow.willCloseNotification,
+            ]
+            for name in names {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.checkSoon() }
+                })
+            }
+            checkSoon()
+        }
+
+        /// A closing window is still visible when it says it's closing, so look a moment later.
+        private func checkSoon() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                MainActor.assumeIsolated { self?.check() }
+            }
+        }
+
+        private func check() {
+            let isVisible = window.map { $0.isVisible && $0.occlusionState.contains(.visible) } ?? false
+            report(isVisible)
+        }
+
+        private func report(_ isVisible: Bool) {
+            guard isVisible != lastReported else { return }
+            lastReported = isVisible
+            onChange(isVisible)
         }
     }
 }

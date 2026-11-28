@@ -29,7 +29,7 @@ struct DisplayView: View {
         .navigationTitle("Displays")
         .onAppear { displays.refreshBrightness() }
         .onReceive(brightnessPoll) { _ in
-            if Visibility.isLooking { displays.refreshBrightness() }
+            if Presence.isLooking { displays.refreshBrightness() }
         }
     }
 }

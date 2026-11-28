@@ -80,6 +80,10 @@ final class SoundModel: ObservableObject {
     /// something has played.
     private var restBlocked = false
     private var restCheck: Task<Void, Never>?
+    private var startRetry: Task<Void, Never>?
+    private var lastStartFailure = Date.distantPast
+    /// The devices the engine was resting on, to notice when the output changes meanwhile.
+    private var restingDeviceUIDs: [String] = []
     /// Devices that already tell us when something starts playing through them.
     private var soundWatchers: Set<AudioObjectID> = []
 
@@ -544,6 +548,7 @@ final class SoundModel: ObservableObject {
         guard needsEngine, let primary = group.first else {
             endRest()
             stopQuietWatch()
+            startRetry?.cancel()
             if engine.isRunning, engine.runningDeviceUIDs == group.map(\.uid) {
                 // Same device, EQ just went flat or off: pass audio through for a moment
                 // before stopping, so dragging a band through 0 dB doesn't restart the engine.
@@ -563,10 +568,17 @@ final class SoundModel: ObservableObject {
         let statusName = group.count > 1 ? "\(group.count) devices" : (activeProfile?.displayName ?? primary.name)
 
         if isResting {
-            // Nothing was playing. Stay asleep unless that changed or resting was switched off.
-            if restsWhenQuiet, !forceRestart, !HAL.isAnyOtherProcessPlaying() {
-                watchForSound(on: group)
+            // Nothing was playing when the engine went to rest, and the output device says
+            // when that changes. So stay asleep unless resting no longer applies.
+            if restsWhenQuiet, !forceRestart, !hasQuietenedApp {
                 engineStatus = .resting(deviceName: statusName)
+                let uids = group.map(\.uid)
+                if uids != restingDeviceUIDs {
+                    // A different output: listen to it, and make sure nothing is already using it.
+                    restingDeviceUIDs = uids
+                    watchForSound(on: group)
+                    confirmQuiet(checkingAfter: [0.1, 3])
+                }
                 return
             }
             endRest()
@@ -584,20 +596,33 @@ final class SoundModel: ObservableObject {
             try engine.start(on: group, appTaps: appTaps)
             pushSettings() // routes and the real sample rate are known now
             engineStatus = .running(deviceName: statusName)
+            startRetry?.cancel()
             startQuietWatch()
         } catch {
             engineStatus = .failed(error.localizedDescription)
+            lastStartFailure = Date()
             stopQuietWatch()
+            // Hear about it the next time something plays, and try again then.
+            watchForSound(on: group)
             // A device that has only just connected or started playing can need a moment,
-            // so try a few more times, a little further apart each time.
-            if attempt < 3 {
-                Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .seconds(Double(attempt + 1)))
-                    guard let self, self.currentOutput == primary, !self.engine.isRunning, !self.isResting else { return }
-                    self.applyEngineState(attempt: attempt + 1)
-                }
+            // so try a few times quickly, then keep trying slowly while something is playing.
+            startRetry?.cancel()
+            guard attempt < 12 else { return }
+            let delay: Double = attempt < 3 ? Double(attempt + 1) : 15
+            startRetry = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self, !Task.isCancelled, self.currentOutput == primary, !self.engine.isRunning, !self.isResting,
+                      case .failed = self.engineStatus else { return }
+                guard attempt < 3 || HAL.isAnyOtherProcessPlaying() else { return }
+                self.applyEngineState(attempt: attempt + 1)
             }
         }
+    }
+
+    /// True while an app that has been turned down or muted is around. Its volume only
+    /// applies while the engine is running, so the engine doesn't rest.
+    private var hasQuietenedApp: Bool {
+        activeAppTaps.contains { tap in (appRules[tap.key]?.volume ?? 1) < 0.995 }
     }
 
     // MARK: - Resting while nothing plays
@@ -640,7 +665,7 @@ final class SoundModel: ObservableObject {
             restBlocked = false
             return
         }
-        guard !restBlocked else { return }
+        guard !restBlocked, !hasQuietenedApp else { return }
         guard let quietSince else {
             self.quietSince = Date()
             return
@@ -656,6 +681,7 @@ final class SoundModel: ObservableObject {
         isResting = true
         let statusName = group.count > 1 ? "\(group.count) devices" : (activeProfile?.displayName ?? primary.name)
         engineStatus = .resting(deviceName: statusName)
+        restingDeviceUIDs = group.map(\.uid)
         watchForSound(on: group)
         confirmQuiet(checkingAfter: [3])
     }
@@ -670,6 +696,7 @@ final class SoundModel: ObservableObject {
     private func endRest() {
         restCheck?.cancel()
         restCheck = nil
+        restingDeviceUIDs = []
         isResting = false
     }
 
@@ -684,6 +711,12 @@ final class SoundModel: ObservableObject {
 
     /// The output device started or stopped somewhere on the Mac.
     private func deviceActivityChanged() {
+        if case .failed = engineStatus, !isResting {
+            // The last start failed. If something is playing now it's worth another go, but
+            // not straight away: a failed start can itself make the device report a change.
+            if Date().timeIntervalSince(lastStartFailure) > 5, HAL.isAnyOtherProcessPlaying() { applyEngineState() }
+            return
+        }
         guard isResting else { return }
         if HAL.isAnyOtherProcessPlaying() {
             wake()

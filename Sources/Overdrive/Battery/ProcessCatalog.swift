@@ -122,7 +122,9 @@ struct AgentRule {
 ///    that agent. So a build that Claude Code kicked off counts as Claude Code, not Terminal.
 /// 2. Otherwise the nearest one that lives inside an app counts: helpers under their app,
 ///    and things run in a terminal under that terminal.
-/// 3. Otherwise it's a background process, listed under its own name.
+/// 3. Otherwise, the app macOS holds responsible for it counts. That is how the separate
+///    processes that draw Safari's pages end up under Safari.
+/// 4. Otherwise it's a background process, listed under its own name.
 final class ProcessCatalog {
     /// What is known about one process.
     struct Identity {
@@ -187,8 +189,33 @@ final class ProcessCatalog {
             let owner = ProcessOwner(key: appPath, name: appName(appPath), kind: .app, bundlePath: appPath)
             return Resolved(owner: owner, processName: own.name, isRoot: own.appPath == appPath)
         }
+        if let responsible = Self.responsibleProcess?(pid), responsible > 1, responsible != pid {
+            let host = identity(responsible)
+            if let rule = host.agent {
+                let owner = ProcessOwner(key: rule.owner.key, name: rule.name, kind: .agent, bundlePath: host.appPath)
+                return Resolved(owner: owner, processName: own.name, isRoot: false)
+            }
+            if let appPath = host.appPath {
+                let owner = ProcessOwner(key: appPath, name: appName(appPath), kind: .app, bundlePath: appPath)
+                return Resolved(owner: owner, processName: own.name, isRoot: false)
+            }
+        }
         let owner = ProcessOwner(key: "process:" + own.name, name: own.name, kind: .process, bundlePath: nil)
         return Resolved(owner: owner, processName: own.name, isRoot: true)
+    }
+
+    /// How many steps of "started by" lie between a process and the system. A process is
+    /// always deeper than whatever started it.
+    func depth(of pid: pid_t) -> Int {
+        var depth = 0
+        var current = pid
+        while current > 1, depth < 32 {
+            let parent = identity(current).parent
+            if parent == current { break }
+            current = parent
+            depth += 1
+        }
+        return depth
     }
 
     private func identity(_ pid: pid_t) -> Identity {
@@ -236,6 +263,23 @@ final class ProcessCatalog {
     }
 
     // MARK: - Asking the system
+
+    private typealias ResponsibleFunction = @convention(c) (pid_t) -> pid_t
+
+    /// Asks macOS which app it holds responsible for a process. The function isn't in the
+    /// public headers, so it's looked up at run time; if it's missing, those processes are
+    /// simply listed under their own names.
+    private static let responsibleProcess: ResponsibleFunction? = {
+        // -2 is RTLD_DEFAULT: search everything already loaded.
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else { return nil }
+        return unsafeBitCast(symbol, to: ResponsibleFunction.self)
+    }()
+
+    /// The process that started `pid`, or 0 if it can't be told.
+    static func parent(of pid: pid_t) -> pid_t { shortInfo(pid).parent }
+
+    /// The short name of any process, like "zsh".
+    static func shortName(of pid: pid_t) -> String { shortInfo(pid).name }
 
     private static func path(_ pid: pid_t) -> String {
         var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))

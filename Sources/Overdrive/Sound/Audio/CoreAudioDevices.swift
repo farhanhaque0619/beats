@@ -150,6 +150,22 @@ enum HAL {
         uint32(id, kAudioDevicePropertyBufferFrameSize).map(Int.init)
     }
 
+    static func bufferFrameSizeRange(_ id: AudioObjectID) -> ClosedRange<Int>? {
+        var addr = address(kAudioDevicePropertyBufferFrameSizeRange)
+        var range = AudioValueRange()
+        var size = UInt32(MemoryLayout<AudioValueRange>.size)
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &range) == noErr,
+              range.mMinimum >= 1, range.mMaximum >= range.mMinimum else { return nil }
+        return Int(range.mMinimum)...Int(range.mMaximum)
+    }
+
+    @discardableResult
+    static func setBufferFrameSize(_ id: AudioObjectID, _ frames: Int) -> Bool {
+        var addr = address(kAudioDevicePropertyBufferFrameSize)
+        var value = UInt32(frames)
+        return AudioObjectSetPropertyData(id, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value) == noErr
+    }
+
     /// Makes `id` the Mac's sound output, like choosing it in Control Center.
     @discardableResult
     static func setDefaultOutputDevice(_ id: AudioObjectID) -> Bool {

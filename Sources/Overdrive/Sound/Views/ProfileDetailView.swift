@@ -74,6 +74,7 @@ private struct CardTitle: View {
 private struct DeviceHeader: View {
     @EnvironmentObject private var model: SoundModel
     @EnvironmentObject private var battery: BatteryMonitor
+    @AppStorage(SettingsKey.equalizerOnly) private var equalizerOnly = false
     let profile: DeviceProfile
 
     var body: some View {
@@ -117,7 +118,7 @@ private struct DeviceHeader: View {
 
             Spacer(minLength: 12)
 
-            if model.isPlaying(profile) && model.engine.isRunning {
+            if model.isPlaying(profile) && model.engine.isRunning && !equalizerOnly {
                 LevelMeter(processor: model.engine.processor, route: model.route(for: profile) ?? 0, tint: profile.tint, isActive: true)
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
                     .help("Output level")
@@ -235,6 +236,7 @@ private struct PresetStrip: View {
 private struct ResponseCard: View {
     @EnvironmentObject private var model: SoundModel
     @AppStorage(SettingsKey.showSpectrum) private var showSpectrum = true
+    @AppStorage(SettingsKey.equalizerOnly) private var equalizerOnly = false
     let profile: DeviceProfile
 
     var body: some View {
@@ -250,7 +252,7 @@ private struct ResponseCard: View {
             }
             ResponseCurveView(
                 profile: profile,
-                processor: showSpectrum && processing ? model.engine.processor : nil,
+                processor: showSpectrum && processing && !equalizerOnly ? model.engine.processor : nil,
                 sampleRate: model.engine.sampleRate,
                 spectrumActive: processing,
                 onBandChange: { band, gain in model.setGain(gain, band: band, for: profile.id) }

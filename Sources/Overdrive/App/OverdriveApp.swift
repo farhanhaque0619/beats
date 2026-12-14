@@ -92,53 +92,62 @@ enum MenuBarReadout: String, CaseIterable, Identifiable {
 }
 
 /// The menu bar item: the icon alone, or a small live readout.
+///
+/// Each readout is its own view, so the plain icon doesn't redraw when readings change,
+/// and nothing is measured for a readout that isn't showing.
 struct MenuBarLabel: View {
-    @EnvironmentObject private var monitor: SystemMonitor
-    @EnvironmentObject private var usage: BatteryUsage
     @AppStorage(SettingsKey.menuBarReadout) private var readoutName = MenuBarReadout.icon.rawValue
-
-    private var readout: MenuBarReadout { MenuBarReadout(rawValue: readoutName) ?? .icon }
+    @AppStorage(SettingsKey.equalizerOnly) private var equalizerOnly = false
 
     var body: some View {
-        Group {
-            switch readout {
-            case .icon:
-                Image(systemName: "slider.vertical.3")
-            case .system:
-                HStack(spacing: 4) {
-                    Image(systemName: "gauge.with.dots.needle.50percent")
-                    Text(statsText(monitor.snapshot)).monospacedDigit()
-                }
-            case .battery:
-                HStack(spacing: 4) {
-                    Image(systemName: batterySymbol)
-                    Text(batteryText).monospacedDigit()
-                }
-            }
+        let readout: MenuBarReadout = equalizerOnly ? .icon : (MenuBarReadout(rawValue: readoutName) ?? .icon)
+        switch readout {
+        case .icon: Image(systemName: "slider.vertical.3")
+        case .system: SystemReadout()
+        case .battery: BatteryReadout()
         }
-        .onAppear { apply(readout) }
-        .onChange(of: readoutName) { _, _ in apply(readout) }
+    }
+}
+
+private struct SystemReadout: View {
+    @EnvironmentObject private var monitor: SystemMonitor
+
+    var body: some View {
+        let s = monitor.snapshot
+        HStack(spacing: 4) {
+            Image(systemName: "gauge.with.dots.needle.50percent")
+            Text(text(s)).monospacedDigit()
+        }
+        .onAppear { monitor.start("menubar-label", .glance) }
+        .onDisappear { monitor.stop("menubar-label") }
     }
 
-    /// Only the readout that is showing gets measured.
-    private func apply(_ readout: MenuBarReadout) {
-        if readout == .system { monitor.start("menubar-label", .glance) } else { monitor.stop("menubar-label") }
-        if readout == .battery { usage.start("menubar-label", needsWindow: false) } else { usage.stop("menubar-label") }
-    }
-
-    private func statsText(_ s: SystemSnapshot) -> String {
+    private func text(_ s: SystemSnapshot) -> String {
         var text = Format.percent(s.cpu)
         if let temperature = s.cpuTemperature { text += " " + Format.temperature(temperature) }
         return text
     }
+}
 
-    private var batterySymbol: String {
+private struct BatteryReadout: View {
+    @EnvironmentObject private var usage: BatteryUsage
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol)
+            Text(text).monospacedDigit()
+        }
+        .onAppear { usage.start("menubar-label", needsWindow: false) }
+        .onDisappear { usage.stop("menubar-label") }
+    }
+
+    private var symbol: String {
         guard let reading = usage.reading else { return "bolt" }
         return reading.onAC ? "bolt.fill" : BatteryLabel.symbol(reading.percent)
     }
 
     /// The drain rate on battery, the charge level on the charger.
-    private var batteryText: String {
+    private var text: String {
         guard let reading = usage.reading else {
             return usage.usage.totalWatts.map(Format.watts) ?? "—"
         }
@@ -196,6 +205,9 @@ struct OverdriveCommands: Commands {
                 .keyboardShortcut("m", modifiers: [.command, .option])
             Button("Low Power Mode On or Off") { usage.setLowPowerMode(!usage.isLowPowerMode) }
                 .keyboardShortcut("l", modifiers: [.command, .option])
+            Divider()
+            Button("Equalizer Only On or Off") { AppMode.setEqualizerOnly(!AppMode.isEqualizerOnly) }
+                .keyboardShortcut("e", modifiers: [.command, .option])
         }
     }
 }

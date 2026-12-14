@@ -31,12 +31,24 @@ private struct GeneralSettings: View {
     @AppStorage(SettingsKey.openWindowAtLaunch) private var openWindowAtLaunch = true
     @AppStorage(SettingsKey.accentStyle) private var accentStyle = AccentStyle.system.rawValue
     @AppStorage(SettingsKey.menuBarReadout) private var menuBarReadout = MenuBarReadout.icon.rawValue
+    @AppStorage(SettingsKey.equalizerOnly) private var equalizerOnly = false
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginItemNeedsApproval = SMAppService.mainApp.status == .requiresApproval
     @State private var loginItemError: String?
 
     var body: some View {
         Form {
+            Section {
+                Toggle(isOn: AppMode.binding) {
+                    Text("Equalizer Only")
+                    Text("Only the equalizer runs. Every reading stops: CPU, memory and temperature, battery tracking, headphone battery levels, the menu bar readout, and the live spectrum and level meters.")
+                }
+            } header: {
+                Text("Power")
+            } footer: {
+                Text("The lightest way to run Overdrive. Extra Brightness, Keep Awake and the other switches keep working if you turn them on. Also in the menu bar panel and under Controls (⌥⌘E).")
+            }
+
             Section {
                 Toggle("Open Overdrive at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, enabled in setLaunchAtLogin(enabled) }
@@ -69,7 +81,7 @@ private struct GeneralSettings: View {
                         Text(readout.title).tag(readout.rawValue)
                     }
                 }
-                .disabled(!showMenuBarIcon)
+                .disabled(!showMenuBarIcon || equalizerOnly)
                 Toggle("Show in menu bar", isOn: $showMenuBarIcon)
                     .disabled(!showInDock)
                 Toggle("Show in Dock", isOn: $showInDock)
@@ -112,6 +124,7 @@ private struct SoundSettings: View {
     @AppStorage(SettingsKey.limiter) private var limiterEnabled = true
     @AppStorage(SettingsKey.showSpectrum) private var showSpectrum = true
     @AppStorage(SettingsKey.restWhenQuiet) private var restWhenQuiet = true
+    @AppStorage(SettingsKey.audioBuffer) private var audioBuffer = AudioBufferPreference.automatic.rawValue
     @AppStorage(SettingsKey.dismissedPermissionNote) private var dismissedPermissionNote = false
     @State private var confirmingReset = false
 
@@ -132,6 +145,15 @@ private struct SoundSettings: View {
                     Text("Closes the audio stream after half a minute of silence, so your Mac and headphones can idle and sleep. The EQ comes back within a moment of sound starting.")
                 }
                 .onChange(of: restWhenQuiet) { _, _ in model.restPreferenceChanged() }
+                Picker(selection: $audioBuffer) {
+                    ForEach(AudioBufferPreference.allCases) { preference in
+                        Text(preference.title).tag(preference.rawValue)
+                    }
+                } label: {
+                    Text("Audio buffer")
+                    Text("A larger buffer wakes the equalizer half as often, which uses less power, and adds about 20 ms of delay. Automatic uses it for Bluetooth headphones, which already add far more than that.")
+                }
+                .onChange(of: audioBuffer) { _, _ in model.audioBufferPreferenceChanged() }
             } header: {
                 Text("Processing")
             } footer: {
@@ -383,6 +405,9 @@ private struct AboutSettings: View {
             Section {
                 LabeledContent("Status", value: model.engine.isRunning ? "Equalizing" : (model.isResting ? "Resting until something plays" : "Idle, not processing audio"))
                 LabeledContent("Overdrive CPU use", value: String(format: "%.1f%%", sampler.cpuPercent))
+                LabeledContent("Of which the equalizer", value: model.engine.isRunning
+                    ? String(format: "%.1f%%", min(sampler.equalizerPercent, sampler.cpuPercent))
+                    : "Not running")
                 LabeledContent("EQ processing", value: model.engine.isRunning
                     ? String(format: "%.2f%% of the audio time budget", model.engine.processor.processingLoad * 100)
                     : "Off")
@@ -407,11 +432,14 @@ private struct AboutSettings: View {
 @MainActor
 private final class PerformanceSampler: ObservableObject {
     @Published var cpuPercent: Double = 0
+    /// The part of that spent running the equalizer.
+    @Published var equalizerPercent: Double = 0
     @Published var memoryBytes: UInt64 = 0
 
     private var timer: Timer?
     private var lastCPU: Double = 0
     private var lastWall: Double = 0
+    private var lastAudio: [UInt64: Double] = [:]
 
     func start() {
         sample()
@@ -434,11 +462,14 @@ private final class PerformanceSampler: ObservableObject {
         let cpu = Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec)
             + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000_000
         let wall = ProcessInfo.processInfo.systemUptime
+        let audio = OwnThreads.audioThreadSeconds()
         if lastWall > 0, wall > lastWall {
             cpuPercent = max(0, (cpu - lastCPU) / (wall - lastWall) * 100)
+            equalizerPercent = OwnThreads.seconds(from: lastAudio, to: audio) / (wall - lastWall) * 100
         }
         lastCPU = cpu
         lastWall = wall
+        lastAudio = audio
         memoryBytes = Self.memoryFootprint()
     }
 

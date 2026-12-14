@@ -61,7 +61,7 @@ private struct Sidebar: View {
     @EnvironmentObject private var model: SoundModel
     @EnvironmentObject private var displays: DisplayManager
     @EnvironmentObject private var tools: ToolsManager
-    @EnvironmentObject private var usage: BatteryUsage
+    @AppStorage(SettingsKey.equalizerOnly) private var equalizerOnly = false
     @AppStorage("sidebarSoundExpanded") private var soundExpanded = true
     @AppStorage("sidebarSavedExpanded") private var savedExpanded = false
 
@@ -95,8 +95,9 @@ private struct Sidebar: View {
                 NavRow(title: "Displays", symbol: "sun.max", subtitle: displaySubtitle).tag(Page.display)
             }
             Section("System") {
-                NavRow(title: "Battery", symbol: "battery.75percent", subtitle: batterySubtitle).tag(Page.battery)
-                NavRow(title: "Performance", symbol: "gauge.with.dots.needle.50percent", subtitle: "CPU, memory, heat, battery").tag(Page.performance)
+                BatteryNavRow().tag(Page.battery)
+                NavRow(title: "Performance", symbol: "gauge.with.dots.needle.50percent",
+                       subtitle: equalizerOnly ? "Readings off" : "CPU, memory, heat, battery").tag(Page.performance)
                 NavRow(title: "Tools", symbol: "wrench.and.screwdriver", subtitle: tools.isKeepingAwake ? "Keeping your Mac awake" : "Keep awake, Finder, quick fixes").tag(Page.tools)
             }
         }
@@ -108,18 +109,29 @@ private struct Sidebar: View {
         }
     }
 
-    private var batterySubtitle: String {
+    private var displaySubtitle: String {
+        guard displays.canBoost else { return "Brightness and resolution" }
+        if displays.isBoostActive { return "Extra Brightness on" }
+        return "Extra Brightness off"
+    }
+}
+
+/// Its own view, so a new battery reading redraws this one row and not the whole sidebar.
+private struct BatteryNavRow: View {
+    @EnvironmentObject private var usage: BatteryUsage
+    @AppStorage(SettingsKey.equalizerOnly) private var equalizerOnly = false
+
+    var body: some View {
+        NavRow(title: "Battery", symbol: "battery.75percent", subtitle: subtitle)
+    }
+
+    private var subtitle: String {
+        if equalizerOnly { return "Readings off" }
         guard let reading = usage.reading else { return "What each app is using" }
         if reading.isCharging { return "Charging · \(reading.percent)%" }
         if reading.onAC { return "Plugged in · \(reading.percent)%" }
         if let minutes = usage.minutesLeft { return "\(reading.percent)% · \(Format.minutes(minutes)) left" }
         return "\(reading.percent)% on battery"
-    }
-
-    private var displaySubtitle: String {
-        guard displays.canBoost else { return "Brightness and resolution" }
-        if displays.isBoostActive { return "Extra Brightness on" }
-        return "Extra Brightness off"
     }
 }
 

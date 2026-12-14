@@ -24,13 +24,13 @@ struct BatteryInfo: Equatable {
 ///
 /// Reading them means running a system tool, so it never happens on a timer: only when a
 /// Bluetooth audio device is connected, and then only when one connects or when Overdrive
-/// comes to the front with a reading more than a few minutes old.
+/// comes to the front with a reading more than 15 minutes old. Never in Equalizer Only.
 @MainActor
 final class BatteryMonitor: ObservableObject {
     /// Keyed by Bluetooth device name, which matches the audio device name.
     @Published private(set) var levels: [String: BatteryInfo] = [:]
 
-    private static let staleAfter: TimeInterval = 5 * 60
+    private static let staleAfter: TimeInterval = 15 * 60
 
     private var isRefreshing = false
     private var lastSoon: Date?
@@ -50,6 +50,17 @@ final class BatteryMonitor: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshIfStale() }
         }
+        NotificationCenter.default.addObserver(forName: AppMode.didChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if AppMode.isEqualizerOnly {
+                    if !self.levels.isEmpty { self.levels = [:] }
+                } else {
+                    self.lastRefresh = nil
+                    self.refresh()
+                }
+            }
+        }
     }
 
     func battery(for deviceName: String?) -> BatteryInfo? {
@@ -64,7 +75,7 @@ final class BatteryMonitor: ObservableObject {
     }
 
     func refresh() {
-        guard hasBluetoothAudio else {
+        guard !AppMode.isEqualizerOnly, hasBluetoothAudio else {
             if !levels.isEmpty { levels = [:] }
             return
         }
@@ -81,7 +92,7 @@ final class BatteryMonitor: ObservableObject {
     /// Call after Bluetooth devices connect: levels show up a few seconds later. Overdrive's
     /// own audio routing also changes the device list, so repeat calls are skipped for a while.
     func refreshSoon() {
-        guard hasBluetoothAudio else {
+        guard !AppMode.isEqualizerOnly, hasBluetoothAudio else {
             if !levels.isEmpty { levels = [:] }
             return
         }

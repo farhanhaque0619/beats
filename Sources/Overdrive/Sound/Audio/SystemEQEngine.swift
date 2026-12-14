@@ -41,6 +41,8 @@ final class SystemEQEngine {
     private(set) var sourceKeys: [String?] = []
     private(set) var sampleRate: Double = 48_000
     private(set) var bufferFrames = 512
+    /// The buffer size asked for when the engine started; nil means the device's own.
+    private(set) var requestedBufferFrames: Int?
 
     /// Extra delay the EQ adds: one buffer in from the tap, one buffer out.
     var addedLatency: TimeInterval { 2 * Double(bufferFrames) / sampleRate }
@@ -53,8 +55,11 @@ final class SystemEQEngine {
     }
 
     /// Starts playing through `devices`. The first one is the clock everything follows.
-    func start(on devices: [OutputDevice], appTaps: [AppTap] = []) throws {
+    /// `bufferFrames` asks for a larger audio buffer than the device's own. The equalizer then
+    /// wakes up less often, which uses less power, at the cost of a little more delay.
+    func start(on devices: [OutputDevice], appTaps: [AppTap] = [], bufferFrames preferred: Int? = nil) throws {
         stop()
+        requestedBufferFrames = preferred
         guard #available(macOS 14.2, *) else {
             throw CoreAudioError("System-wide EQ needs macOS Sonoma 14.2 or later.")
         }
@@ -164,6 +169,10 @@ final class SystemEQEngine {
         guard err == noErr else { throw CoreAudioError("Couldn’t connect to the output device", err) }
         aggregateID = newAggregateID
         sampleRate = HAL.nominalSampleRate(newAggregateID) ?? 48_000
+        if let preferred = requestedBufferFrames, let range = HAL.bufferFrameSizeRange(newAggregateID) {
+            let frames = min(max(preferred, range.lowerBound), range.upperBound, EQProcessor.maxFrames / 2)
+            if frames != HAL.bufferFrameSize(newAggregateID) { HAL.setBufferFrameSize(newAggregateID, frames) }
+        }
         bufferFrames = HAL.bufferFrameSize(newAggregateID) ?? 512
     }
 

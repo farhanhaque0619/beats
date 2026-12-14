@@ -243,11 +243,9 @@ struct RingGauge: View {
                 .trim(from: 0, to: CGFloat(min(max(value, 0), 1)))
                 .stroke(Theme.accent, style: StrokeStyle(lineWidth: 8, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.smooth(duration: 0.35), value: value)
             VStack(spacing: 0) {
                 Text(detail)
                     .font(.system(size: size * 0.2, weight: .semibold, design: .rounded).monospacedDigit())
-                    .contentTransition(.numericText(value: value))
                 Text(label)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -273,7 +271,6 @@ struct MeterBar: View {
                 Capsule()
                     .fill(warning ? Color.orange : Theme.accent)
                     .frame(width: max(geo.size.width * CGFloat(min(max(value, 0), 1)), value > 0 ? height : 0))
-                    .animation(.smooth(duration: 0.3), value: value)
             }
         }
         .frame(height: height)
@@ -293,7 +290,6 @@ struct StatValue: View {
                 .foregroundStyle(.secondary)
             Text(value)
                 .font(.system(.title2, design: .rounded).weight(.semibold).monospacedDigit())
-                .contentTransition(.numericText())
             if let detail {
                 Text(detail)
                     .font(.caption)

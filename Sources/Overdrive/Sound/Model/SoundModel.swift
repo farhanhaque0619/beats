@@ -3,6 +3,36 @@ import Combine
 import CoreAudio
 import Foundation
 
+/// How large an audio buffer the equalizer uses. A larger one means the equalizer wakes up
+/// half as often, which saves power, and adds about 20 milliseconds of delay.
+enum AudioBufferPreference: String, CaseIterable, Identifiable {
+    case automatic, lowestDelay, lowestPower
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .automatic: "Automatic"
+        case .lowestDelay: "Lowest delay"
+        case .lowestPower: "Lowest power"
+        }
+    }
+
+    static var current: AudioBufferPreference {
+        AudioBufferPreference(rawValue: UserDefaults.standard.string(forKey: SettingsKey.audioBuffer) ?? "") ?? .automatic
+    }
+
+    /// Frames to ask for with this main output, or nil for the device's own size.
+    /// Bluetooth already adds far more delay than this, so Automatic saves power there.
+    func frames(for main: OutputDevice) -> Int? {
+        switch self {
+        case .lowestDelay: nil
+        case .lowestPower: 1_024
+        case .automatic: main.isBluetooth ? 1_024 : nil
+        }
+    }
+}
+
 enum EngineStatus: Equatable {
     case idle
     case running(deviceName: String)
@@ -37,6 +67,8 @@ enum SettingsKey {
     static let batteryTracking = "batteryTracksInBackground"
     static let batteryTheme = "batteryTheme"
     static let batteryCustomAgents = "batteryCustomAgents"
+    static let equalizerOnly = "equalizerOnly"
+    static let audioBuffer = "audioBufferPreference"
 }
 
 @MainActor
@@ -84,6 +116,8 @@ final class SoundModel: ObservableObject {
     private var lastStartFailure = Date.distantPast
     /// The devices the engine was resting on, to notice when the output changes meanwhile.
     private var restingDeviceUIDs: [String] = []
+    /// A scan of the apps using sound, waiting to run.
+    private var appScan: DispatchWorkItem?
     /// Devices that already tell us when something starts playing through them.
     private var soundWatchers: Set<AudioObjectID> = []
 
@@ -120,8 +154,10 @@ final class SoundModel: ObservableObject {
         HAL.observeSystem(kAudioHardwarePropertyDefaultOutputDevice) { [weak self] in
             Task { @MainActor in self?.outputDidChange() }
         }
+        // Browsers start and stop audio clients all the time, so changes are gathered up and
+        // the apps are scanned once things settle.
         HAL.observeSystem(kAudioHardwarePropertyProcessObjectList) { [weak self] in
-            Task { @MainActor in self?.refreshApps() }
+            Task { @MainActor in self?.scheduleAppScan() }
         }
         HAL.observeSystem(kAudioHardwarePropertyDevices) { [weak self] in
             Task { @MainActor in self?.devicesDidChange() }
@@ -464,7 +500,24 @@ final class SoundModel: ObservableObject {
             .sorted { $0.rule.name < $1.rule.name }
     }
 
+    private func scheduleAppScan() {
+        if isResting, HAL.isAnyOtherProcessPlaying() { wake() }
+        appScan?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.refreshApps() }
+        }
+        appScan = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75, execute: work)
+    }
+
+    /// Call after the audio buffer setting changes.
+    func audioBufferPreferenceChanged() {
+        if engine.isRunning { applyEngineState(forceRestart: true) }
+    }
+
     func refreshApps() {
+        appScan?.cancel()
+        appScan = nil
         if isResting, HAL.isAnyOtherProcessPlaying() { wake() }
         let apps = AudioAppScanner.scan()
         guard apps != audioApps else { return }
@@ -585,7 +638,9 @@ final class SoundModel: ObservableObject {
             endRest()
         }
 
-        if !forceRestart, engine.isRunning, engine.runningDeviceUIDs == group.map(\.uid), engine.runningAppTaps == appTaps {
+        let bufferFrames = AudioBufferPreference.current.frames(for: primary)
+        if !forceRestart, engine.isRunning, engine.runningDeviceUIDs == group.map(\.uid), engine.runningAppTaps == appTaps,
+           engine.requestedBufferFrames == bufferFrames {
             pushSettings()
             engineStatus = .running(deviceName: statusName)
             startQuietWatch()
@@ -594,7 +649,7 @@ final class SoundModel: ObservableObject {
 
         do {
             pushSettings()
-            try engine.start(on: group, appTaps: appTaps)
+            try engine.start(on: group, appTaps: appTaps, bufferFrames: bufferFrames)
             pushSettings() // routes and the real sample rate are known now
             engineStatus = .running(deviceName: statusName)
             startRetry?.cancel()

@@ -55,7 +55,7 @@ Eight tiles (Processor, Graphics, Memory, Heat & Fans, Battery & Power, Network,
 - **Quick actions**: sleep displays, eject all disks, restart the Dock, Finder or the menu bar, open Activity Monitor.
 
 ### Keyboard shortcuts
-⌘1 Overview · ⌘2 current sound device · ⌘3 Displays · ⌘4 Performance · ⌘5 Tools · ⌘6 Battery · ⌘F find an app (Battery) · ⇧⌘M Multi-Output · ⇧⌘A App Sound · ⇧⌘E EQ on/off · ⌥⌘↑/↓ Bass Boost · ⌥⌘B Extra Brightness · ⌥⌘K Keep Awake · ⌥⌘M mute microphone · ⌥⌘L Low Power Mode.
+⌘1 Overview · ⌘2 current sound device · ⌘3 Displays · ⌘4 Performance · ⌘5 Tools · ⌘6 Battery · ⌘F find an app (Battery) · ⇧⌘M Multi-Output · ⇧⌘A App Sound · ⇧⌘E EQ on/off · ⌥⌘↑/↓ Bass Boost · ⌥⌘B Extra Brightness · ⌥⌘K Keep Awake · ⌥⌘M mute microphone · ⌥⌘L Low Power Mode · ⌥⌘E Equalizer Only.
 
 ## Install
 
@@ -84,11 +84,15 @@ open /Applications/Overdrive.app
 ## Staying out of the way
 
 Overdrive is built to sit idle unless you're using it.
+- **Equalizer Only.** One switch (menu bar panel, Settings › General, or ⌥⌘E) stops every reading: CPU, memory and temperature, battery tracking, headphone battery levels, the menu bar readout, and the live spectrum and level meters. Only the equalizer runs, plus any switch you turned on yourself, like Extra Brightness.
+- **A larger audio buffer** (Settings › Sound › Audio buffer) wakes the equalizer half as often for about 20 ms more delay. Automatic uses it for Bluetooth headphones, which already add far more delay than that.
+- **Overdrive shows its own cost.** On the Battery page, Overdrive's row splits into the equalizer and the window and readings. Settings › About shows how much of Overdrive's processor use is the equalizer. While the Battery page is open, Overdrive reads your Mac every ten seconds, so it measures itself working harder than usual.
+- **Nothing redraws that doesn't need to.** Live numbers and bars change without animating, and each live reading redraws only the small part of the window that shows it. The menu bar icon and the closed menu bar panel don't redraw at all.
 - **The equalizer rests in silence.** After half a minute with nothing playing it closes its audio stream, so the Mac can idle and sleep and Bluetooth headphones aren't kept streaming. It reopens within a moment of sound starting. You can turn this off in Settings › Sound.
 - **Readings stop when you can't see them.** CPU, memory, temperature and the rest are only read while an Overdrive window is on screen. Closed, minimised, covered or on another Space all count as not looking.
 - **Slow things are read slowly.** Battery health, free disk space and fan speeds are read far less often than CPU load.
 - **Battery tracking is one reading a minute**, only while unplugged. macOS already counts each app's energy, so there's nothing to watch continuously. On the charger, nothing is read unless the Battery page is open.
-- **No background polling.** Charge level and charger changes arrive as notifications from macOS. Headphone battery levels are read when headphones connect or when you open Overdrive, not on a timer.
+- **No background polling.** Charge level and charger changes arrive as notifications from macOS. Headphone battery levels are read when headphones connect, or when you open Overdrive and the last reading is over 15 minutes old, not on a timer. Bursts of apps starting and stopping sound are gathered up and checked once.
 - **Animations are short and capped.** The spectrum draws 30 times a second in front and 8 in the background, and nothing animates continuously.
 
 Extra Brightness is the exception by nature: a brighter screen uses more power and makes more heat for as long as it's on. It can pause by itself on battery (Settings › Display).

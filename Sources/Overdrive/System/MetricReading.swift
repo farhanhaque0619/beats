@@ -118,7 +118,6 @@ struct MetricTile: View {
                 .font(.system(.title, design: .rounded).weight(.semibold).monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-                .contentTransition(.numericText())
             HStack(spacing: 6) {
                 Circle().fill(reading.health.color).frame(width: 7, height: 7)
                 Text(reading.status)

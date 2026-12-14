@@ -57,7 +57,7 @@ struct PausedOwner: Identifiable, Equatable {
 ///
 /// It stays passive. macOS already counts the energy each process uses, so this only has to
 /// read those counters now and then:
-/// - while a window is showing battery numbers: every five seconds;
+/// - while a window is showing battery numbers: every ten seconds;
 /// - on battery, with nothing showing: once a minute, so "since unplugged" stays complete;
 /// - on the charger, with nothing showing: never. Charge level and charger changes arrive
 ///   as notifications from macOS instead.
@@ -142,6 +142,13 @@ final class BatteryUsage: ObservableObject {
         center.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.reschedule() }
         }
+        center.addObserver(forName: AppMode.didChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if !AppMode.isEqualizerOnly { self.powerSourceChanged() }
+                self.reschedule()
+            }
+        }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.save() }
         }
@@ -173,8 +180,10 @@ final class BatteryUsage: ObservableObject {
         let onBattery = reading?.onAC == false
 
         var interval: TimeInterval?
-        if isWatched {
-            interval = 5
+        if AppMode.isEqualizerOnly {
+            interval = nil
+        } else if isWatched {
+            interval = 10
         } else if onBattery, tracksInBackground || hasReadout {
             interval = isLowPowerMode ? 120 : 60
         }
@@ -401,7 +410,7 @@ final class BatteryUsage: ObservableObject {
 
     /// macOS says the battery level or the charger changed.
     private func powerSourceChanged() {
-        guard let status = PowerSource.current() else { return }
+        guard !AppMode.isEqualizerOnly, let status = PowerSource.current() else { return }
         if let reading, reading.percent == status.percent, reading.onAC == status.onAC, reading.isCharging == status.isCharging {
             if reading.minutesRemaining != status.minutesRemaining { self.reading?.minutesRemaining = status.minutesRemaining }
             return

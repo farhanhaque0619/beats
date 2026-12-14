@@ -1,31 +1,38 @@
 import SwiftUI
 
 /// The landing page: the state of the Mac at a glance, with the most-used switches.
+///
+/// The live tiles are their own views, so a new reading redraws just that tile and not the
+/// whole page (with its EQ curve).
 struct OverviewView: View {
     @EnvironmentObject private var sound: SoundModel
     @EnvironmentObject private var displays: DisplayManager
-    @EnvironmentObject private var monitor: SystemMonitor
     @EnvironmentObject private var tools: ToolsManager
     @EnvironmentObject private var battery: BatteryMonitor
-    @EnvironmentObject private var usage: BatteryUsage
+    @AppStorage(SettingsKey.equalizerOnly) private var equalizerOnly = false
+
+    private let machine = MachineInfo.current
+    private static let hasBattery = PowerSource.current() != nil
 
     var body: some View {
         PageScroll {
-            PageHeader(symbol: "square.grid.2x2", title: greeting, subtitle: "\(monitor.machine.chip) · \(monitor.machine.osVersion)")
+            PageHeader(symbol: "square.grid.2x2", title: greeting, subtitle: "\(machine.chip) · \(machine.osVersion)")
 
-            HealthStrip()
+            if equalizerOnly {
+                EqualizerOnlyNotice()
+            } else {
+                HealthStrip()
+            }
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 380), spacing: 16, alignment: .top)], alignment: .leading, spacing: 16) {
                 soundTile
-                systemTile
+                if !equalizerOnly { OverviewSystemTile() }
                 displayTile
                 toolsTile
-                if usage.hasBattery { batteryTile }
+                if Self.hasBattery, !equalizerOnly { OverviewBatteryTile() }
             }
         }
         .navigationTitle("Overview")
-        .onAppear { monitor.start("overview") }
-        .onDisappear { monitor.stop("overview") }
     }
 
     private var greeting: String {
@@ -73,43 +80,6 @@ struct OverviewView: View {
         }
     }
 
-    private var systemTile: some View {
-        let s = monitor.snapshot
-        return Tile(title: "System", symbol: "gauge.with.dots.needle.50percent", open: { sound.selectedProfileID = Page.performance }) {
-            HStack(spacing: 14) {
-                ringButton(.cpu, RingGauge(value: s.cpu, label: "CPU", detail: Format.percent(s.cpu), size: 76))
-                ringButton(.memory, RingGauge(value: s.memoryFraction, label: "Memory", detail: Format.percent(s.memoryFraction), size: 76))
-                ringButton(.gpu, RingGauge(value: s.gpu ?? 0, label: "GPU", detail: s.gpu.map(Format.percent) ?? "—", size: 76))
-                ringButton(.temperature, RingGauge(value: min((s.cpuTemperature ?? 0) / 100, 1), label: "Temp", detail: Format.temperature(s.cpuTemperature), size: 76))
-            }
-            .frame(maxWidth: .infinity)
-            HStack {
-                if let fan = s.fans.first {
-                    Label("\(Int(fan.rpm.rounded())) rpm", systemImage: "fan")
-                } else if !s.hasFans {
-                    Label("Fanless", systemImage: "fan.slash")
-                }
-                Spacer()
-                if let level = s.battery {
-                    Label("\(level.percent)%", systemImage: level.isCharging ? "battery.100percent.bolt" : BatteryLabel.symbol(level.percent))
-                }
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-    }
-
-    private func ringButton(_ metric: Metric, _ gauge: RingGauge) -> some View {
-        Button {
-            sound.selectedProfileID = Page.performance
-            monitor.focusedMetric = metric
-        } label: {
-            gauge
-        }
-        .buttonStyle(.plain)
-        .help("Open \(metric.title)")
-    }
-
     private var displayTile: some View {
         Tile(title: "Display", symbol: "sun.max", open: { sound.selectedProfileID = Page.display }) {
             if displays.canBoost {
@@ -154,9 +124,92 @@ struct OverviewView: View {
         }
     }
 
-    /// Shows the most recent battery reading without asking for new ones, so the Overview
-    /// costs nothing extra.
-    private var batteryTile: some View {
+    private var toolsTile: some View {
+        Tile(title: "Tools", symbol: "wrench.and.screwdriver", open: { sound.selectedProfileID = Page.tools }) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Keep Awake").font(.headline)
+                    Text(tools.isKeepingAwake ? "On" : "Off").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Toggle("Keep Awake", isOn: Binding(
+                    get: { tools.isKeepingAwake },
+                    set: { on in withAnimation(.smooth) { on ? tools.keepAwake(minutes: nil) : tools.stopKeepingAwake() } }
+                ))
+                .toggleStyle(.switch)
+                .labelsHidden()
+            }
+            if tools.hasMicrophone {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Microphone").font(.headline)
+                        Text(tools.isMicMuted ? "Muted" : "On").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("Mute Microphone", isOn: Binding(
+                        get: { tools.isMicMuted },
+                        set: { muted in withAnimation(.smooth) { tools.setMicMuted(muted) } }
+                    ))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .help("Mute the microphone")
+                }
+            }
+        }
+    }
+}
+
+/// CPU, memory, graphics and temperature. Readings run only while this tile is showing.
+private struct OverviewSystemTile: View {
+    @EnvironmentObject private var sound: SoundModel
+    @EnvironmentObject private var monitor: SystemMonitor
+
+    var body: some View {
+        let s = monitor.snapshot
+        return Tile(title: "System", symbol: "gauge.with.dots.needle.50percent", open: { sound.selectedProfileID = Page.performance }) {
+            HStack(spacing: 14) {
+                ringButton(.cpu, RingGauge(value: s.cpu, label: "CPU", detail: Format.percent(s.cpu), size: 76))
+                ringButton(.memory, RingGauge(value: s.memoryFraction, label: "Memory", detail: Format.percent(s.memoryFraction), size: 76))
+                ringButton(.gpu, RingGauge(value: s.gpu ?? 0, label: "GPU", detail: s.gpu.map(Format.percent) ?? "—", size: 76))
+                ringButton(.temperature, RingGauge(value: min((s.cpuTemperature ?? 0) / 100, 1), label: "Temp", detail: Format.temperature(s.cpuTemperature), size: 76))
+            }
+            .frame(maxWidth: .infinity)
+            HStack {
+                if let fan = s.fans.first {
+                    Label("\(Int(fan.rpm.rounded())) rpm", systemImage: "fan")
+                } else if !s.hasFans {
+                    Label("Fanless", systemImage: "fan.slash")
+                }
+                Spacer()
+                if let level = s.battery {
+                    Label("\(level.percent)%", systemImage: level.isCharging ? "battery.100percent.bolt" : BatteryLabel.symbol(level.percent))
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .onAppear { monitor.start("overview") }
+        .onDisappear { monitor.stop("overview") }
+    }
+
+    private func ringButton(_ metric: Metric, _ gauge: RingGauge) -> some View {
+        Button {
+            sound.selectedProfileID = Page.performance
+            monitor.focusedMetric = metric
+        } label: {
+            gauge
+        }
+        .buttonStyle(.plain)
+        .help("Open \(metric.title)")
+    }
+}
+
+/// The most recent battery reading. It asks for no new ones, so it costs nothing extra.
+private struct OverviewBatteryTile: View {
+    @EnvironmentObject private var sound: SoundModel
+    @EnvironmentObject private var usage: BatteryUsage
+
+    var body: some View {
         Tile(title: "Battery", symbol: "battery.75percent", open: { sound.selectedProfileID = Page.battery }) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -196,40 +249,6 @@ struct OverviewView: View {
         if reading.onAC { return "Plugged in" }
         if let minutes = usage.minutesLeft { return "About \(Format.minutes(minutes)) left" }
         return "On battery"
-    }
-
-    private var toolsTile: some View {
-        Tile(title: "Tools", symbol: "wrench.and.screwdriver", open: { sound.selectedProfileID = Page.tools }) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Keep Awake").font(.headline)
-                    Text(tools.isKeepingAwake ? "On" : "Off").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Toggle("Keep Awake", isOn: Binding(
-                    get: { tools.isKeepingAwake },
-                    set: { on in withAnimation(.smooth) { on ? tools.keepAwake(minutes: nil) : tools.stopKeepingAwake() } }
-                ))
-                .toggleStyle(.switch)
-                .labelsHidden()
-            }
-            if tools.hasMicrophone {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Microphone").font(.headline)
-                        Text(tools.isMicMuted ? "Muted" : "On").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Toggle("Mute Microphone", isOn: Binding(
-                        get: { tools.isMicMuted },
-                        set: { muted in withAnimation(.smooth) { tools.setMicMuted(muted) } }
-                    ))
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-                    .help("Mute the microphone")
-                }
-            }
-        }
     }
 }
 

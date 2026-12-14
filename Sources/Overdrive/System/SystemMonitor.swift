@@ -211,7 +211,7 @@ final class SystemMonitor: ObservableObject {
     init() {
         Presence.onChange { [weak self] in self?.reschedule() }
         let center = NotificationCenter.default
-        for name in [Notification.Name.NSProcessInfoPowerStateDidChange, PowerSource.didChange] {
+        for name in [Notification.Name.NSProcessInfoPowerStateDidChange, PowerSource.didChange, AppMode.didChange] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.reschedule() }
             }
@@ -233,8 +233,9 @@ final class SystemMonitor: ObservableObject {
     /// Starts, slows, speeds up or stops the timer to match who is looking right now.
     private func reschedule() {
         // The menu bar readout is always on screen. Everything else needs a visible window.
+        // In Equalizer Only nothing is read at all, whoever asks.
         let looking = Presence.isLooking
-        guard let need = clients.values.filter({ $0 == .glance || looking }).max() else {
+        guard !AppMode.isEqualizerOnly, let need = clients.values.filter({ $0 == .glance || looking }).max() else {
             timer?.invalidate()
             timer = nil
             activeNeed = nil

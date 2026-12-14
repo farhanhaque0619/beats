@@ -45,12 +45,27 @@ struct BatteryView: View {
     @State private var showsAllApps = false
     @State private var quitting: OwnerUsage?
     @FocusState private var isSearching: Bool
+    @AppStorage(SettingsKey.equalizerOnly) private var equalizerOnly = false
 
     private static let shortList = 8
 
     var body: some View {
+        if equalizerOnly {
+            PageScroll {
+                PageHeader(symbol: "battery.75percent", title: "Battery",
+                           subtitle: "What each app and AI agent is using.")
+                EqualizerOnlyNotice()
+                BatteryControlsCard()
+            }
+            .navigationTitle("Battery")
+        } else {
+            live
+        }
+    }
+
+    private var live: some View {
         let tint = BatteryTheme.named(themeName).color
-        PageScroll {
+        return PageScroll {
             BatteryBrief(tint: tint, themeName: $themeName)
 
             if let message = usage.message {
@@ -210,7 +225,7 @@ struct BatteryView: View {
         let shown = showsAllApps || isFiltering ? all : Array(all.prefix(Self.shortList))
         let top = usage.usage.owners.first?.watts ?? 0
         return Card(title: "Apps", symbol: "square.grid.2x2",
-                    info: "Every app with its helper processes, ranked by how fast it’s using the battery. Things you run in a terminal count toward that terminal. Pause freezes an app for a minute; Quit closes it the normal way.",
+                    info: "Every app with its helper processes, ranked by how fast it’s using the battery. Things you run in a terminal count toward that terminal. Pause freezes an app for a minute; Quit closes it the normal way. Overdrive’s own row splits into the equalizer and the window and readings; while this page is open it reads your Mac every ten seconds, so Overdrive measures itself working harder than usual.",
                     trailing: {
             Text(usage.format(usage.appWatts))
                 .font(.callout.monospacedDigit().weight(.semibold))
@@ -257,7 +272,6 @@ private struct BatteryBrief: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(headline)
                         .font(.system(size: 34, weight: .semibold, design: .rounded).monospacedDigit())
-                        .contentTransition(.numericText())
                     Text(status)
                         .foregroundStyle(.secondary)
                 }
@@ -367,7 +381,6 @@ private struct BatteryGlyph: View {
                         .fill(low ? Color.orange : tint)
                         .frame(width: max((bodyWidth - 10) * level, 6))
                         .padding(5)
-                        .animation(.smooth(duration: 0.4), value: level)
                     if isPlugged, percent != nil {
                         Image(systemName: "bolt.fill")
                             .font(.system(size: geo.size.height * 0.42, weight: .bold))
@@ -406,7 +419,6 @@ private struct SplitBar: View {
                 }
                 Spacer(minLength: 0)
             }
-            .animation(.smooth(duration: 0.3), value: parts)
         }
         .accessibilityHidden(true)
     }
@@ -427,7 +439,6 @@ private struct SplitLegend: View {
             }
             Text(value)
                 .font(.system(.title3, design: .rounded).weight(.semibold).monospacedDigit())
-                .contentTransition(.numericText())
         }
     }
 }
@@ -489,7 +500,6 @@ private struct UsageRow: View {
                 Spacer(minLength: 8)
                 Text(usage.format(owner.watts))
                     .font(.callout.monospacedDigit().weight(.medium))
-                    .contentTransition(.numericText())
                     .frame(minWidth: 76, alignment: .trailing)
                 controls(isPaused: isPaused)
             }
@@ -604,7 +614,6 @@ private struct SystemRow: View {
             Spacer(minLength: 8)
             Text(usage.format(watts))
                 .font(.callout.monospacedDigit().weight(.medium))
-                .contentTransition(.numericText())
                 .frame(minWidth: 76, alignment: .trailing)
             Color.clear.frame(width: 78, height: 1)
         }
@@ -624,7 +633,6 @@ private struct ShareBar: View {
                 Capsule()
                     .fill(tint)
                     .frame(width: max(geo.size.width * clamped, clamped > 0 ? 4 : 0))
-                    .animation(.smooth(duration: 0.3), value: clamped)
             }
         }
         .frame(height: 4)

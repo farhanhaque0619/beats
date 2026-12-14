@@ -110,6 +110,7 @@ struct GroupView: View {
 private struct GroupDeviceRow: View {
     @EnvironmentObject private var model: SoundModel
     @EnvironmentObject private var battery: BatteryMonitor
+    @AppStorage(SettingsKey.equalizerOnly) private var equalizerOnly = false
     let device: OutputDevice
 
     @State private var isExpanded = false
@@ -151,7 +152,7 @@ private struct GroupDeviceRow: View {
 
                 Spacer(minLength: 8)
 
-                if playing, let route = model.route(for: device) {
+                if playing, !equalizerOnly, let route = model.route(for: device) {
                     LevelMeter(processor: model.engine.processor, route: route, tint: Theme.accent, isActive: true, height: 24)
                 }
 

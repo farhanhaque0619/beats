@@ -2,12 +2,13 @@ import AppKit
 import SwiftUI
 
 /// The menu bar dropdown: sound, a live system readout and one-click actions.
+///
+/// The panel itself doesn't watch any readings, so a change in one only redraws the small
+/// section that shows it, and nothing at all while the panel is closed.
 struct MenuBarPanel: View {
     @EnvironmentObject private var model: SoundModel
     @EnvironmentObject private var updater: UpdateChecker
-    @EnvironmentObject private var battery: BatteryMonitor
-    @EnvironmentObject private var usage: BatteryUsage
-    @EnvironmentObject private var monitor: SystemMonitor
+    @AppStorage(SettingsKey.equalizerOnly) private var equalizerOnly = false
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
@@ -22,12 +23,13 @@ struct MenuBarPanel: View {
 
             OutputPicker()
 
-            if usage.hasBattery {
-                Divider()
-                BatterySection()
-            }
             Divider()
-            SystemSection()
+            EqualizerOnlyRow()
+            if !equalizerOnly {
+                BatterySection()
+                Divider()
+                SystemSection()
+            }
             Divider()
             QuickActions()
 
@@ -57,19 +59,7 @@ struct MenuBarPanel: View {
         .padding(14)
         .frame(width: 340)
         .tint(Theme.accent)
-        .onAppear { battery.refreshIfStale() }
-        // The panel's window is reused, so it is asked directly whether it's showing.
-        // Nothing here is measured once it has closed.
-        .background(WindowWatcher { isShowing in
-            if isShowing {
-                monitor.start("menubar-panel")
-                usage.start("menubar-panel")
-                battery.refreshIfStale()
-            } else {
-                monitor.stop("menubar-panel")
-                usage.stop("menubar-panel")
-            }
-        })
+        .background(PanelActivity())
     }
 
     private func showSettings() {
@@ -245,6 +235,56 @@ private struct OutputRow: View {
     }
 }
 
+// MARK: - Equalizer Only
+
+private struct EqualizerOnlyRow: View {
+    @AppStorage(SettingsKey.equalizerOnly) private var equalizerOnly = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: equalizerOnly ? "leaf.fill" : "leaf")
+                .foregroundStyle(equalizerOnly ? AnyShapeStyle(Color.green) : AnyShapeStyle(.secondary))
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Equalizer Only")
+                    .font(.callout.weight(.medium))
+                Text(equalizerOnly ? "Readings are off. Only the EQ is running." : "Stop every reading to save power")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Toggle("Equalizer Only", isOn: AppMode.binding)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+        }
+        .help("Only the equalizer runs. CPU, temperature, battery and headphone readings all stop.")
+    }
+}
+
+/// Starts and stops the panel's readings with its window. The panel's window is kept and
+/// reused, so it's asked directly whether it's showing, and nothing is measured once it has
+/// closed. This tiny view is the only part of the panel that holds on to the readings.
+private struct PanelActivity: View {
+    @EnvironmentObject private var battery: BatteryMonitor
+    @EnvironmentObject private var usage: BatteryUsage
+    @EnvironmentObject private var monitor: SystemMonitor
+
+    var body: some View {
+        WindowWatcher { isShowing in
+            if isShowing {
+                monitor.start("menubar-panel")
+                usage.start("menubar-panel")
+                battery.refreshIfStale()
+            } else {
+                monitor.stop("menubar-panel")
+                usage.stop("menubar-panel")
+            }
+        }
+    }
+}
+
 // MARK: - Battery
 
 /// Charge, time left and the three biggest drains.
@@ -255,8 +295,17 @@ private struct BatterySection: View {
     @AppStorage(SettingsKey.batteryTheme) private var themeName = BatteryTheme.accent.rawValue
 
     var body: some View {
+        if usage.hasBattery {
+            VStack(alignment: .leading, spacing: 12) {
+                Divider()
+                content
+            }
+        }
+    }
+
+    private var content: some View {
         let tint = BatteryTheme.named(themeName).color
-        VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 SectionLabel("Battery")
                 Spacer()
@@ -415,7 +464,6 @@ private struct MiniStat: View {
                 .font(.system(.callout, design: .rounded).weight(.semibold).monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-                .contentTransition(.numericText())
             MeterBar(value: fraction ?? 0, height: 3, warning: warning)
                 .opacity(fraction == nil ? 0 : 1)
         }

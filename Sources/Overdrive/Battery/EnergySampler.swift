@@ -61,6 +61,10 @@ final class EnergySampler {
     /// process inheriting it hasn't shown yet. A process can collect a finished child's time
     /// some while after the child exits, so each is kept for a couple of minutes.
     private var carriedDebts: [pid_t: (time: UInt64, deadline: UInt64)] = [:]
+    /// Processor time of Overdrive's own audio threads at the last reading, to show the
+    /// equalizer's share of Overdrive's energy separately.
+    private var ownAudio: [UInt64: Double] = [:]
+    private let ownID = getpid()
     private static let debtLifetime: TimeInterval = 120
     private var previousTicks: UInt64 = 0
     private let ticksToSeconds: Double = {
@@ -77,9 +81,12 @@ final class EnergySampler {
     func sample() -> EnergySample {
         let now = mach_absolute_time()
         let counters = readCounters()
+        let audio = OwnThreads.audioThreadSeconds()
+        let audioSeconds = OwnThreads.seconds(from: ownAudio, to: audio)
+        ownAudio = audio
         var interval: EnergyInterval?
         if previousTicks > 0, now > previousTicks {
-            interval = difference(from: previous, to: counters, since: previousTicks, now: now)
+            interval = difference(from: previous, to: counters, since: previousTicks, now: now, ownAudioSeconds: audioSeconds)
         }
         // Only now, so a reused process ID can't replace the entry of the process that had
         // it before while that one is still being accounted for.
@@ -233,7 +240,8 @@ final class EnergySampler {
     }
 
     private func difference(
-        from before: [pid_t: Counters], to after: [pid_t: Counters], since: UInt64, now: UInt64
+        from before: [pid_t: Counters], to after: [pid_t: Counters], since: UInt64, now: UInt64,
+        ownAudioSeconds: Double
     ) -> EnergyInterval {
         var used: [(pid: pid_t, start: UInt64, energy: UInt64, time: UInt64)] = []
         var totalEnergy: UInt64 = 0
@@ -283,7 +291,16 @@ final class EnergySampler {
             guard amount > 0 else { continue }
             if named < Self.mostProcessesNamed, covered < total * Self.coverage {
                 let resolved = catalog.resolve(pid: entry.pid, start: entry.start)
-                add(amount, to: resolved.owner, process: resolved.processName)
+                if entry.pid == ownID {
+                    // Overdrive's own row, split into the equalizer and everything else, by
+                    // how much of its processor time the audio threads used.
+                    let ownSeconds = Double(entry.time) * ticksToSeconds
+                    let share = ownSeconds > 0 ? min(ownAudioSeconds / ownSeconds, 1) : 0
+                    if share > 0 { add(amount * share, to: resolved.owner, process: "Equalizer") }
+                    if share < 1 { add(amount * (1 - share), to: resolved.owner, process: "Window and readings") }
+                } else {
+                    add(amount, to: resolved.owner, process: resolved.processName)
+                }
                 named += 1
             } else {
                 add(amount, to: .other, process: "Many small tasks")

@@ -5,8 +5,22 @@ import SwiftUI
 /// with the details and what they mean.
 struct PerformanceView: View {
     @EnvironmentObject private var monitor: SystemMonitor
+    @AppStorage(SettingsKey.equalizerOnly) private var equalizerOnly = false
 
     var body: some View {
+        if equalizerOnly {
+            PageScroll {
+                PageHeader(symbol: "gauge.with.dots.needle.50percent", title: "Performance",
+                           subtitle: "CPU, memory, heat and power.")
+                EqualizerOnlyNotice()
+            }
+            .navigationTitle("Performance")
+        } else {
+            live
+        }
+    }
+
+    private var live: some View {
         NavigationStack(path: Binding(
             get: { monitor.focusedMetric.map { [$0] } ?? [] },
             set: { monitor.focusedMetric = $0.last }
@@ -81,7 +95,6 @@ struct MetricDetailView: View {
                             .font(.system(size: 34, weight: .semibold, design: .rounded).monospacedDigit())
                             .lineLimit(1)
                             .minimumScaleFactor(0.5)
-                            .contentTransition(.numericText())
                         HStack(spacing: 6) {
                             Circle().fill(reading.health.color).frame(width: 8, height: 8)
                             Text(reading.status).foregroundStyle(.secondary)
@@ -167,7 +180,6 @@ private struct CPUDetail: View {
                     }
                 }
                 .frame(height: 48)
-                .animation(.smooth(duration: 0.3), value: s.cores)
                 Text(coreSummary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -524,7 +536,6 @@ struct DetailRow: View {
             Spacer(minLength: 12)
             Text(value)
                 .font(.body.monospacedDigit().weight(.medium))
-                .contentTransition(.numericText())
         }
     }
 }

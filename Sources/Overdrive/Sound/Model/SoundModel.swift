@@ -68,6 +68,7 @@ enum SettingsKey {
     static let batteryTheme = "batteryTheme"
     static let batteryCustomAgents = "batteryCustomAgents"
     static let equalizerOnly = "equalizerOnly"
+    static let startInEqualizerOnly = "startInEqualizerOnly"
     static let audioBuffer = "audioBufferPreference"
 }
 
@@ -101,6 +102,12 @@ final class SoundModel: ObservableObject {
     /// True while the EQ is set up for the current device but resting because nothing is
     /// playing. The audio stream is closed, so the Mac and the headphones can go idle.
     @Published private(set) var isResting = false
+    /// Multi-Output is a service you switch on. It starts off every time Overdrive opens, and
+    /// the devices you chose are remembered for when it's switched on again.
+    @Published private(set) var isGroupEnabled = false
+    /// App Sound is the same: off when Overdrive opens, with each app's settings remembered.
+    /// While it's off, apps aren't scanned and no app gets its own tap.
+    @Published private(set) var isAppSoundEnabled = false
 
     let engine = SystemEQEngine()
     private let storageKey = "profiles.v1"
@@ -144,7 +151,6 @@ final class SoundModel: ObservableObject {
         if let roles = defaults.dictionary(forKey: SettingsKey.outputRoles) as? [String: String] {
             outputRoles = roles.compactMapValues(SpeakerRole.init(rawValue:))
         }
-        audioApps = AudioAppScanner.scan()
         if let data = defaults.data(forKey: SettingsKey.userPresets),
            let presets = try? JSONDecoder().decode([EQPreset].self, from: data) {
             userPresets = presets
@@ -374,6 +380,7 @@ final class SoundModel: ObservableObject {
     /// Everything the Mac is playing through: the sound output first, then any extras.
     var activeGroup: [OutputDevice] {
         guard let currentOutput else { return [] }
+        guard isGroupEnabled else { return [currentOutput] }
         let extras = extraOutputUIDs.compactMap { uid in
             connectedDevices.first { $0.uid == uid && $0.uid != currentOutput.uid }
         }
@@ -383,7 +390,20 @@ final class SoundModel: ObservableObject {
     var isGroupActive: Bool { activeGroup.count > 1 }
 
     func isInGroup(_ device: OutputDevice) -> Bool {
-        device.uid == currentOutput?.uid || extraOutputUIDs.contains(device.uid)
+        device.uid == currentOutput?.uid || (isGroupEnabled && extraOutputUIDs.contains(device.uid))
+    }
+
+    /// Devices chosen for Multi-Output and connected now, whether or not it's switched on.
+    var chosenExtraCount: Int {
+        extraOutputUIDs.filter { uid in uid != currentOutput?.uid && connectedDevices.contains { $0.uid == uid } }.count
+    }
+
+    /// Switches Multi-Output on, playing on the devices chosen last time, or off.
+    func setGroupEnabled(_ on: Bool) {
+        guard on != isGroupEnabled else { return }
+        isGroupEnabled = on
+        if on, chosenExtraCount > 0, extraOutputUIDs.contains(where: { outputDelays[$0] == nil }) { autoSync(save: true) }
+        applyEngineState()
     }
 
     func canAddToGroup(_ device: OutputDevice) -> Bool {
@@ -391,8 +411,20 @@ final class SoundModel: ObservableObject {
     }
 
     /// Adds or removes a device from Multi-Output. The sound output itself always plays.
+    /// Adding a device switches Multi-Output on.
     func toggleGroupMember(_ device: OutputDevice) {
         guard device.uid != currentOutput?.uid else { return }
+        if !isGroupEnabled {
+            isGroupEnabled = true
+            if !extraOutputUIDs.contains(device.uid) {
+                guard activeGroup.count < Self.maxGroupSize else { return applyEngineState() }
+                extraOutputUIDs.append(device.uid)
+            }
+            if outputDelays[device.uid] == nil { autoSync(save: false) }
+            saveGroup()
+            applyEngineState()
+            return
+        }
         if let index = extraOutputUIDs.firstIndex(of: device.uid) {
             extraOutputUIDs.remove(at: index)
         } else {
@@ -404,10 +436,9 @@ final class SoundModel: ObservableObject {
         applyEngineState()
     }
 
+    /// Switches Multi-Output off. The chosen devices are kept for next time.
     func stopGroup() {
-        extraOutputUIDs.removeAll()
-        saveGroup()
-        applyEngineState()
+        setGroupEnabled(false)
     }
 
     func delay(for device: OutputDevice) -> Double {
@@ -475,6 +506,22 @@ final class SoundModel: ObservableObject {
         appRules[app.id] ?? AppRule(name: app.name)
     }
 
+    /// Switches App Sound on (scanning which apps use sound and applying their settings) or off.
+    func setAppSoundEnabled(_ on: Bool) {
+        guard on != isAppSoundEnabled else { return }
+        isAppSoundEnabled = on
+        if on {
+            refreshApps()
+        } else {
+            appScan?.cancel()
+            appScan = nil
+        }
+        applyEngineState()
+    }
+
+    /// Apps with saved settings, whether or not App Sound is on.
+    var customisedAppCount: Int { appRules.values.filter { !$0.isDefault }.count }
+
     func setVolume(_ volume: Double, for app: AudioApp) {
         var rule = rule(for: app)
         rule.volume = min(max(volume, 0), 1)
@@ -502,6 +549,8 @@ final class SoundModel: ObservableObject {
 
     private func scheduleAppScan() {
         if isResting, HAL.isAnyOtherProcessPlaying() { wake() }
+        // Nothing needs the list of apps while App Sound is off.
+        guard isAppSoundEnabled else { return }
         appScan?.cancel()
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated { self?.refreshApps() }
@@ -529,11 +578,13 @@ final class SoundModel: ObservableObject {
     private func storeRule(_ rule: AppRule, for app: AudioApp) {
         appRules[app.id] = rule.isDefault ? nil : rule
         saveRules()
+        if !isAppSoundEnabled { isAppSoundEnabled = true }
         applyEngineState()
     }
 
     /// Apps that need their own tap: customised and currently known to Core Audio.
     private var activeAppTaps: [SystemEQEngine.AppTap] {
+        guard isAppSoundEnabled else { return [] }
         let taps = appRules.compactMap { key, rule -> SystemEQEngine.AppTap? in
             guard !rule.isDefault,
                   let app = audioApps.first(where: { $0.id == key }),

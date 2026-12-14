@@ -139,7 +139,9 @@ final class DisplayManager: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
-        boostEnabled = defaults.bool(forKey: SettingsKey.boostEnabled)
+        // Extra Brightness uses a lot of power, so it's off whenever Overdrive opens and
+        // comes back at the level you chose when you switch it on.
+        boostEnabled = false
         boostLevel = defaults.object(forKey: SettingsKey.boostLevel) as? Double ?? 0.75
 
         refreshDisplays()

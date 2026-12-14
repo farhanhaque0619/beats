@@ -64,27 +64,55 @@ private struct Sidebar: View {
     @AppStorage(SettingsKey.equalizerOnly) private var equalizerOnly = false
     @AppStorage("sidebarSoundExpanded") private var soundExpanded = true
     @AppStorage("sidebarSavedExpanded") private var savedExpanded = false
+    @State private var query = ""
+    @State private var submissions = 0
+    @FocusState private var isSearching: Bool
 
     var body: some View {
+        VStack(spacing: 0) {
+            FeatureSearchField(query: $query, isFocused: $isSearching) { submissions += 1 }
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                .padding(.bottom, 4)
+            if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                sections
+            } else {
+                FeatureResults(query: query, submissions: submissions) {
+                    query = ""
+                    isSearching = false
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            EngineFooter()
+                .padding(10)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Feature.focusSearch)) { _ in
+            isSearching = true
+        }
+    }
+
+    private var sections: some View {
         List(selection: $model.selectedProfileID) {
             Section {
                 NavRow(title: "Overview", symbol: "square.grid.2x2", subtitle: "Everything at a glance").tag(Page.overview)
             }
             Section(isExpanded: $soundExpanded) {
+                // The equalizer for whatever is playing, under a name you'd look for.
+                if let current = model.activeProfile {
+                    EqualizerRow(profile: current).tag(current.id)
+                }
                 MultiOutputRow().tag(SoundModel.groupSelectionID)
                 AppSoundRow().tag(SoundModel.appsSelectionID)
-                ForEach(model.knownProfiles) { profile in
-                    DeviceRow(profile: profile).tag(profile.id)
-                }
-                ForEach(model.connectedOtherProfiles) { profile in
+                ForEach(otherConnectedProfiles) { profile in
                     DeviceRow(profile: profile).tag(profile.id)
                 }
             } header: {
                 Text("Sound")
             }
-            if !model.savedOtherProfiles.isEmpty {
+            if !savedProfiles.isEmpty {
                 Section(isExpanded: $savedExpanded) {
-                    ForEach(model.savedOtherProfiles) { profile in
+                    ForEach(savedProfiles) { profile in
                         DeviceRow(profile: profile).tag(profile.id)
                     }
                 } header: {
@@ -102,17 +130,64 @@ private struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .animation(.smooth(duration: 0.3), value: model.connectedOtherProfiles.map(\.id))
-        .safeAreaInset(edge: .bottom) {
-            EngineFooter()
-                .padding(10)
-        }
+        .animation(.smooth(duration: 0.3), value: otherConnectedProfiles.map(\.id))
+    }
+
+    /// Connected devices other than the one playing, which has the Equalizer row.
+    private var otherConnectedProfiles: [DeviceProfile] {
+        (model.knownProfiles + model.connectedOtherProfiles).filter { model.isConnected($0) && !model.isCurrentOutput($0) }
+    }
+
+    /// Devices with settings that aren't connected right now.
+    private var savedProfiles: [DeviceProfile] {
+        model.knownProfiles.filter { !model.isConnected($0) && !model.isCurrentOutput($0) } + model.savedOtherProfiles
     }
 
     private var displaySubtitle: String {
         guard displays.canBoost else { return "Brightness and resolution" }
         if displays.isBoostActive { return "Extra Brightness on" }
         return "Extra Brightness off"
+    }
+}
+
+/// The equalizer for the device that's playing right now.
+private struct EqualizerRow: View {
+    @EnvironmentObject private var model: SoundModel
+    let profile: DeviceProfile
+
+    var body: some View {
+        let status = model.status(of: profile)
+        HStack(spacing: 10) {
+            DeviceBadge(symbol: "slider.vertical.3", size: 28)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Equalizer")
+                Text(subtitle(status))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if status == .equalizing {
+                Image(systemName: "waveform")
+                    .foregroundStyle(profile.tint)
+                    .help("Equalizing now")
+            }
+        }
+        .padding(.vertical, 3)
+        .contextMenu {
+            Button(profile.isEnabled ? "Turn Equalizer Off" : "Turn Equalizer On") {
+                model.update(profile.id) { $0.isEnabled.toggle() }
+            }
+            Button("Reset EQ") {
+                withAnimation(.smooth(duration: 0.45)) { model.reset(profile.id) }
+            }
+        }
+    }
+
+    private func subtitle(_ status: DeviceStatus) -> String {
+        let device = model.currentOutput?.name ?? profile.displayName
+        guard profile.isEnabled else { return "\(device) · Off" }
+        return "\(device) · \(profile.isFlat ? "Flat" : profile.presetName)"
     }
 }
 
@@ -164,7 +239,7 @@ private struct MultiOutputRow: View {
             DeviceBadge(symbol: "hifispeaker.2.fill", tint: .multiOutput, size: 28)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Multi-Output")
-                Text(model.isGroupActive ? "Playing on \(model.activeGroup.count) devices" : "Play on several devices")
+                Text(model.isGroupActive ? "Playing on \(model.activeGroup.count) devices" : (model.isGroupEnabled ? "On · choose devices" : "Off"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .contentTransition(.opacity)
@@ -185,18 +260,24 @@ private struct AppSoundRow: View {
     @EnvironmentObject private var model: SoundModel
 
     var body: some View {
-        let customised = model.appRules.values.filter { !$0.isDefault }.count
+        let customised = model.customisedAppCount
         HStack(spacing: 10) {
             DeviceBadge(symbol: "square.stack.3d.up.fill", tint: .appSound, size: 28)
             VStack(alignment: .leading, spacing: 1) {
                 Text("App Sound")
-                Text(customised == 0 ? "Volume and EQ per app" : "\(customised) app\(customised == 1 ? "" : "s") customised")
+                Text(subtitle(customised))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
         }
         .padding(.vertical, 3)
+    }
+
+    private func subtitle(_ customised: Int) -> String {
+        let apps = "\(customised) app\(customised == 1 ? "" : "s")"
+        if !model.isAppSoundEnabled { return customised == 0 ? "Off" : "Off · \(apps) saved" }
+        return customised == 0 ? "On · volume and EQ per app" : "On · \(apps) customised"
     }
 }
 
@@ -278,6 +359,7 @@ private struct DeviceRow: View {
 
 private struct EngineFooter: View {
     @EnvironmentObject private var model: SoundModel
+    @AppStorage(SettingsKey.equalizerOnly) private var equalizerOnly = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -289,6 +371,17 @@ private struct EngineFooter: View {
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
+            // One click between "only the equalizer" and "readings on".
+            Button {
+                AppMode.setEqualizerOnly(!equalizerOnly)
+            } label: {
+                Image(systemName: equalizerOnly ? "leaf.fill" : "leaf")
+                    .foregroundStyle(equalizerOnly ? AnyShapeStyle(Color.green) : AnyShapeStyle(.secondary))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(equalizerOnly ? "Equalizer Only is on: readings are off. Click to turn readings on." : "Click for Equalizer Only: stop every reading to save power.")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)

@@ -4,20 +4,29 @@ import ServiceManagement
 import SwiftUI
 
 struct SettingsView: View {
+    /// Remembered, and set by search results so they open the right tab.
+    @AppStorage(SettingsTab.storageKey) private var tab = SettingsTab.general.rawValue
+
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             GeneralSettings()
                 .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(SettingsTab.general.rawValue)
             SoundSettings()
                 .tabItem { Label("Sound", systemImage: "slider.vertical.3") }
+                .tag(SettingsTab.sound.rawValue)
             DisplaySettings()
                 .tabItem { Label("Display", systemImage: "sun.max") }
+                .tag(SettingsTab.display.rawValue)
             BatterySettings()
                 .tabItem { Label("Battery", systemImage: "battery.75percent") }
+                .tag(SettingsTab.battery.rawValue)
             UpdateSettings()
                 .tabItem { Label("Updates", systemImage: "arrow.down.circle") }
+                .tag(SettingsTab.updates.rawValue)
             AboutSettings()
                 .tabItem { Label("About", systemImage: "info.circle") }
+                .tag(SettingsTab.about.rawValue)
         }
         .frame(width: 600, height: 520)
     }
@@ -32,6 +41,7 @@ private struct GeneralSettings: View {
     @AppStorage(SettingsKey.accentStyle) private var accentStyle = AccentStyle.system.rawValue
     @AppStorage(SettingsKey.menuBarReadout) private var menuBarReadout = MenuBarReadout.icon.rawValue
     @AppStorage(SettingsKey.equalizerOnly) private var equalizerOnly = false
+    @AppStorage(SettingsKey.startInEqualizerOnly) private var startInEqualizerOnly = true
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginItemNeedsApproval = SMAppService.mainApp.status == .requiresApproval
     @State private var loginItemError: String?
@@ -43,10 +53,14 @@ private struct GeneralSettings: View {
                     Text("Equalizer Only")
                     Text("Only the equalizer runs. Every reading stops: CPU, memory and temperature, battery tracking, headphone battery levels, the menu bar readout, and the live spectrum and level meters.")
                 }
+                Toggle(isOn: $startInEqualizerOnly) {
+                    Text("Start in Equalizer Only")
+                    Text("Every time Overdrive opens. Readings start when you turn them on.")
+                }
             } header: {
                 Text("Power")
             } footer: {
-                Text("The lightest way to run Overdrive. Extra Brightness, Keep Awake and the other switches keep working if you turn them on. Also in the menu bar panel and under Controls (⌥⌘E).")
+                Text("The lightest way to run Overdrive. Multi-Output, App Sound and Extra Brightness are also off whenever Overdrive opens, and remember your choices for when you switch them on. Equalizer Only is also in the menu bar panel and under Controls (⌥⌘E).")
             }
 
             Section {

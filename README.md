@@ -8,6 +8,10 @@ A control center for your Mac: sound, display, performance and power-user tools 
 
 Every page starts with a short summary. Click a tile, chip or ⓘ for the details and what they mean.
 
+**Can't find something?** Type in the search field at the top of the sidebar (⌘K): "bass", "brighter", "awake", "ip address", "low power" and so on. Return opens the first result.
+
+**Only the equalizer runs when Overdrive opens.** Readings (CPU, temperature, battery and the rest) start when you turn them on, with the leaf button at the bottom of the sidebar, the switch in the menu bar panel, or ⌥⌘E. Multi-Output, App Sound and Extra Brightness are also off each time Overdrive opens, remember your choices, and start when you switch them on.
+
 ### Overview
 A health strip that says whether anything needs attention, then the state of your Mac at a glance: what's playing and where, CPU, memory, GPU and temperature gauges, Extra Brightness, Keep Awake and the microphone. Each tile jumps to its page.
 
@@ -15,14 +19,15 @@ A health strip that says whether anything needs attention, then the state of you
 Sound output and presets, battery charge with the three biggest drains, a six-number system readout, and quick actions: Extra Brightness, Keep Awake, microphone, Dark Mode, Eject All, Lock, Screenshot and Sleep Screen. The menu bar item itself can show just the icon, CPU and temperature, or how fast the battery is draining.
 
 ### Sound
+- **Equalizer**, at the top of the Sound section, is the EQ for whatever is playing right now. Other connected devices are listed under it, and devices that aren't connected are tucked into Saved Sound Devices.
 - **An EQ for every output**: built-in speakers, displays, USB, AirPlay and Bluetooth. Beats Studio Pro, AirPods Pro 2 and Marshall Acton III get tuned bass-forward starting points. The right EQ switches on as soon as your Mac plays through a device.
 - **10-band EQ** with a draggable response curve, a live spectrum, Bass Boost, Hold to Compare, saved presets and distortion protection.
-- **Multi-Output**: play on up to four devices at once, each with its own EQ, volume and sync delay. **Auto-Sync** lines devices up. **Speaker roles** split the music: Vocals, Music & Bass, Bass Only or Full Sound, with **Smart Split** for MacBook speakers plus a bigger speaker.
-- **App Sound**: a volume for each app, and a switch to let calls skip the EQ.
+- **Multi-Output** (switch it on, or tick a device): play on up to four devices at once, each with its own EQ, volume and sync delay. **Auto-Sync** lines devices up. **Speaker roles** split the music: Vocals, Music & Bass, Bass Only or Full Sound, with **Smart Split** for MacBook speakers plus a bigger speaker.
+- **App Sound** (switch it on, or change an app): a volume for each app, and a switch to let calls skip the EQ. Settings for each app are kept while it's off.
 - **Battery levels** for AirPods, Beats and other Bluetooth headphones.
 
 ### Display
-- **Extra Brightness** for XDR displays (14- and 16-inch MacBook Pro, Pro Display XDR): goes past the normal brightness limit using the panel's HDR headroom. This is the same technique BrightIntosh and Vivid use, and it has guard rails:
+- **Extra Brightness** (off each time Overdrive opens) for XDR displays (14- and 16-inch MacBook Pro, Pro Display XDR): goes past the normal brightness limit using the panel's HDR headroom. This is the same technique BrightIntosh and Vivid use, and it has guard rails:
   - Capped at +60%, the level those apps treat as the safe maximum.
   - Pauses automatically when macOS reports the Mac is running hot, and when the battery drops below a level you choose.
   - The change lives in the display's colour table, which macOS restores the moment Overdrive quits, even after a crash. The panel's firmware keeps enforcing its own power and heat limits.
@@ -55,7 +60,7 @@ Eight tiles (Processor, Graphics, Memory, Heat & Fans, Battery & Power, Network,
 - **Quick actions**: sleep displays, eject all disks, restart the Dock, Finder or the menu bar, open Activity Monitor.
 
 ### Keyboard shortcuts
-⌘1 Overview · ⌘2 current sound device · ⌘3 Displays · ⌘4 Performance · ⌘5 Tools · ⌘6 Battery · ⌘F find an app (Battery) · ⇧⌘M Multi-Output · ⇧⌘A App Sound · ⇧⌘E EQ on/off · ⌥⌘↑/↓ Bass Boost · ⌥⌘B Extra Brightness · ⌥⌘K Keep Awake · ⌥⌘M mute microphone · ⌥⌘L Low Power Mode · ⌥⌘E Equalizer Only.
+⌘K find a feature · ⌘1 Overview · ⌘2 Equalizer · ⌘3 Displays · ⌘4 Performance · ⌘5 Tools · ⌘6 Battery · ⌘F find an app (Battery) · ⇧⌘M Multi-Output · ⇧⌘A App Sound · ⇧⌘E EQ on/off · ⌥⌘↑/↓ Bass Boost · ⌥⌘B Extra Brightness · ⌥⌘K Keep Awake · ⌥⌘M mute microphone · ⌥⌘L Low Power Mode · ⌥⌘E Equalizer Only.
 
 ## Install
 

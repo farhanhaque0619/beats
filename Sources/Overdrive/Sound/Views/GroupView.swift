@@ -13,7 +13,17 @@ struct GroupView: View {
     var body: some View {
         PageScroll {
             PageHeader(symbol: "hifispeaker.2.fill", title: "Multi-Output", subtitle: statusText) {
+                Toggle("Multi-Output", isOn: Binding(
+                    get: { model.isGroupEnabled },
+                    set: { on in withAnimation(.smooth(duration: 0.35)) { model.setGroupEnabled(on) } }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.large)
+                .labelsHidden()
+                .help(model.isGroupEnabled ? "Turn Multi-Output off" : "Turn Multi-Output on")
                 InfoButton("""
+                Multi-Output is off whenever Overdrive opens. Switch it on, or tick a device, and it plays on the devices you chose last time. Starting takes a moment.
+
                 Tick devices to play on all of them at once. Each keeps its own EQ.
 
                 Your volume keys control the device marked Main. Use the volume in each row for the others.
@@ -38,24 +48,19 @@ struct GroupView: View {
         }
         .animation(.smooth(duration: 0.3), value: model.isGroupActive)
         .navigationTitle("Multi-Output")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                if model.isGroupActive {
-                    Button {
-                        withAnimation(.smooth(duration: 0.35)) { model.stopGroup() }
-                    } label: {
-                        Label("Stop Multi-Output", systemImage: "stop.circle")
-                    }
-                    .help("Play only on the Mac’s sound output again")
-                }
-            }
-        }
         .tint(.multiOutput)
     }
 
     private var statusText: String {
         let count = model.activeGroup.count
         if count > 1 { return "Playing on \(count) devices at once." }
+        if !model.isGroupEnabled {
+            let chosen = model.chosenExtraCount
+            if chosen > 0 { return "Off. Switch it on to play on the \(chosen + 1) devices you chose before." }
+            return model.connectedDevices.count < 2
+                ? "Off. Connect a second speaker or pair of headphones to use it."
+                : "Off. Tick a device below, or switch it on, to play on more than one."
+        }
         if model.connectedDevices.count < 2 { return "Connect a second speaker or pair of headphones to start." }
         return "Tick another device below to play on both."
     }

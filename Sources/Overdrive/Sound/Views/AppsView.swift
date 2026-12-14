@@ -20,7 +20,9 @@ struct AppsView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     header
 
-                    if model.audioApps.isEmpty {
+                    if !model.isAppSoundEnabled {
+                        offNotice
+                    } else if model.audioApps.isEmpty {
                         VStack(spacing: 8) {
                             Image(systemName: "speaker.slash")
                                 .font(.largeTitle)
@@ -44,7 +46,7 @@ struct AppsView: View {
                         .animation(.smooth(duration: 0.35), value: model.audioApps.map(\.id))
                     }
 
-                    if !model.savedRulesForClosedApps.isEmpty {
+                    if model.isAppSoundEnabled, !model.savedRulesForClosedApps.isEmpty {
                         savedRules
                     }
 
@@ -56,9 +58,9 @@ struct AppsView: View {
         }
         .navigationTitle("App Sound")
         .tint(.appSound)
-        .onAppear { model.refreshApps() }
+        .onAppear { if model.isAppSoundEnabled { model.refreshApps() } }
         .onReceive(poll) { _ in
-            if Presence.isLooking { model.refreshApps() }
+            if model.isAppSoundEnabled, Presence.isLooking { model.refreshApps() }
         }
     }
 
@@ -74,7 +76,17 @@ struct AppsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
+            Toggle("App Sound", isOn: Binding(
+                get: { model.isAppSoundEnabled },
+                set: { on in withAnimation(.smooth(duration: 0.3)) { model.setAppSoundEnabled(on) } }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.large)
+            .labelsHidden()
+            .help(model.isAppSoundEnabled ? "Turn App Sound off" : "Turn App Sound on")
             InfoButton("""
+            App Sound is off whenever Overdrive opens, so nothing extra runs until you need it. Your settings for each app are kept.
+
             Turn EQ off for FaceTime, Zoom or Teams so voices on calls sound natural.
 
             Apps that skip the EQ still play on every Multi-Output device.
@@ -84,6 +96,30 @@ struct AppsView: View {
         }
         .padding(20)
         .glassSurface(cornerRadius: 26, tint: .appSound)
+    }
+
+    private var offNotice: some View {
+        let saved = model.customisedAppCount
+        return VStack(spacing: 10) {
+            Image(systemName: "square.stack.3d.up.slash")
+                .font(.largeTitle)
+                .foregroundStyle(.tertiary)
+            Text("App Sound is off")
+                .font(.headline)
+            Text(saved == 0
+                 ? "Turn it on to give apps their own volume, or let calls skip the EQ."
+                 : "Your settings for \(saved) app\(saved == 1 ? "" : "s") are saved. Turn App Sound on to use them.")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button("Turn On App Sound") {
+                withAnimation(.smooth(duration: 0.3)) { model.setAppSoundEnabled(true) }
+            }
+            .keyboardShortcut(.defaultAction)
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(32)
+        .glassSurface(cornerRadius: 22)
     }
 
     private var savedRules: some View {

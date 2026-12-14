@@ -49,7 +49,6 @@ final class ToolsManager: ObservableObject {
 
     init() {
         refreshMicrophone()
-        refreshToggles()
         refreshAppearance()
         HAL.observeSystem(kAudioHardwarePropertyDefaultInputDevice) { [weak self] in
             Task { @MainActor in self?.refreshMicrophone() }

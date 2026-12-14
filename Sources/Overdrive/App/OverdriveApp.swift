@@ -18,7 +18,15 @@ struct OverdriveApp: App {
         if LegacyMigration.runIfNeeded() { exit(0) }
         // Version 2.0 had a single switch for the CPU and temperature readout.
         let defaults = UserDefaults.standard
-        defaults.register(defaults: [SettingsKey.batteryTracking: true, SettingsKey.restWhenQuiet: true])
+        defaults.register(defaults: [
+            SettingsKey.batteryTracking: true,
+            SettingsKey.restWhenQuiet: true,
+            SettingsKey.startInEqualizerOnly: true,
+        ])
+        // Overdrive opens with only the equalizer running. Readings start when you ask.
+        if defaults.bool(forKey: SettingsKey.startInEqualizerOnly) {
+            defaults.set(true, forKey: SettingsKey.equalizerOnly)
+        }
         if defaults.object(forKey: SettingsKey.menuBarReadout) == nil, defaults.bool(forKey: SettingsKey.menuBarStats) {
             defaults.set(MenuBarReadout.system.rawValue, forKey: SettingsKey.menuBarReadout)
         }
@@ -166,9 +174,12 @@ struct OverdriveCommands: Commands {
 
     var body: some Commands {
         CommandMenu("Go") {
+            Button("Find a Feature…") { NotificationCenter.default.post(name: Feature.focusSearch, object: nil) }
+                .keyboardShortcut("k", modifiers: .command)
+            Divider()
             Button("Overview") { model.selectedProfileID = Page.overview }
                 .keyboardShortcut("1", modifiers: .command)
-            Button("Current Sound Device") {
+            Button("Equalizer") {
                 if let id = model.activeProfile?.id { model.selectedProfileID = id }
             }
             .keyboardShortcut("2", modifiers: .command)

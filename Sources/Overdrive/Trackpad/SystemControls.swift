@@ -387,7 +387,7 @@ enum SystemActions {
 
     /// The names of the user's shortcuts, for the corner menu.
     static func shortcutNames() async -> [String] {
-        await Task.detached(priority: .userInitiated) {
+        await Task.detached(priority: .userInitiated) { () -> [String] in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
             process.arguments = ["list"]

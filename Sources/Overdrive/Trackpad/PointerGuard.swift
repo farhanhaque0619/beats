@@ -160,10 +160,10 @@ private final class TapThread: @unchecked Sendable {
 
     init() {
         let thread = Thread { [unowned self] in
-            runLoop = CFRunLoopGetCurrent()
+            self.runLoop = CFRunLoopGetCurrent()
             // A run loop with nothing in it returns immediately; a port keeps it alive.
             RunLoop.current.add(NSMachPort(), forMode: .default)
-            ready.signal()
+            self.ready.signal()
             while true {
                 RunLoop.current.run(mode: .default, before: .distantFuture)
             }

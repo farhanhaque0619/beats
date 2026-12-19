@@ -275,7 +275,7 @@ struct LevelRow: View {
                     .frame(width: 16)
                     .foregroundStyle(.secondary)
                 Text(title)
-                    .font(compact ? .caption : .callout)
+                    .font(compact ? Font.caption : Font.callout)
                 Spacer()
                 Text(value.map(Format.percent) ?? "—")
                     .font((compact ? Font.caption : Font.callout).monospacedDigit())

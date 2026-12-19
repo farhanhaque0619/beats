@@ -78,7 +78,7 @@ struct TrackpadStatusBanner: View {
             Image(systemName: symbol)
                 .foregroundStyle(.orange)
             Text(text)
-                .font(compact ? .caption : .callout)
+                .font(compact ? Font.caption : Font.callout)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             action()
@@ -315,7 +315,7 @@ struct CornerRow: View {
                 guard newAction != binding.wrappedValue.action else { return }
                 binding.wrappedValue = CornerBinding(newAction)
                 // After the menu closes, so the panel isn't opened from inside it.
-            if newAction == .openApp { DispatchQueue.main.async { chooseApp() } }
+                if newAction == .openApp { DispatchQueue.main.async { chooseApp() } }
                 if newAction == .runShortcut, trackpad.shortcutNames.isEmpty { trackpad.loadShortcutNames() }
             }
         )

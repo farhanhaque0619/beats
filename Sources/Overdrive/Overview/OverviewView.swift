@@ -7,6 +7,7 @@ struct OverviewView: View {
     @EnvironmentObject private var monitor: SystemMonitor
     @EnvironmentObject private var tools: ToolsManager
     @EnvironmentObject private var battery: BatteryMonitor
+    @EnvironmentObject private var trackpad: TrackpadManager
 
     var body: some View {
         PageScroll {
@@ -19,6 +20,7 @@ struct OverviewView: View {
                 systemTile
                 displayTile
                 toolsTile
+                trackpadTile
             }
         }
         .navigationTitle("Overview")
@@ -148,6 +150,29 @@ struct OverviewView: View {
                 Text("Extra Brightness needs an XDR or HDR display.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var trackpadTile: some View {
+        Tile(title: "Trackpad", symbol: TrackpadUI.symbol, open: { sound.selectedProfileID = Page.trackpad }) {
+            HStack(alignment: .center, spacing: 16) {
+                TrackpadDiagram(settings: trackpad.settings, surface: trackpad.surface, compact: true, isLive: trackpad.settings.isEnabled)
+                    .frame(width: 130, height: 86)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Edges & Corners").font(.headline)
+                        Spacer()
+                        TrackpadSwitch(hidesLabel: true)
+                    }
+                    Text(trackpad.statusTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("Slide an edge for volume or brightness. Double-tap a corner for a shortcut.")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }

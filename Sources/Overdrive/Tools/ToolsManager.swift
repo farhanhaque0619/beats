@@ -59,6 +59,16 @@ final class ToolsManager: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshAppearance() }
         }
+        // A trackpad corner set to Mute Microphone.
+        NotificationCenter.default.addObserver(
+            forName: .overdriveToggleMicrophone, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.refreshMicrophone()
+                self.setMicMuted(!self.isMicMuted)
+            }
+        }
     }
 
     // MARK: - Keep Awake

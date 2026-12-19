@@ -81,7 +81,7 @@ private struct GammaTable {
 
 /// Brightness for Apple displays through the system's DisplayServices framework, the same
 /// path the brightness keys use. Loaded at runtime; missing on some Macs and displays.
-private enum DisplayServicesBridge {
+enum DisplayServicesBridge {
     private typealias GetFn = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
     private typealias SetFn = @convention(c) (CGDirectDisplayID, Float) -> Int32
 

@@ -11,6 +11,34 @@ enum AccentStyle: String, CaseIterable, Identifiable {
     var title: String { self == .system ? "System Accent" : "Graphite" }
 }
 
+/// Light, dark or whatever the Mac uses, for every Overdrive window and the menu bar panel.
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: "Follow System"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    static var current: AppAppearance {
+        AppAppearance(rawValue: UserDefaults.standard.string(forKey: SettingsKey.appearance) ?? "") ?? .system
+    }
+
+    @MainActor
+    static func apply() {
+        switch current {
+        case .system: NSApp.appearance = nil
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 /// One restrained accent for the whole app: the Mac's own accent colour, or graphite.
 /// Everything else is neutral, so the screen stays calm.
 enum Theme {

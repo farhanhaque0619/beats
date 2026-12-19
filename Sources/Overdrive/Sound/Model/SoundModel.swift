@@ -30,6 +30,10 @@ enum SettingsKey {
     static let boostEnabled = "displayBoostEnabled"
     static let boostBatteryFloor = "displayBoostBatteryFloor"
     static let keepAwakeAllowsDisplaySleep = "keepAwakeAllowsDisplaySleep"
+    static let trackpad = "trackpadSettings.v1"
+    static let trackpadSetupDone = "trackpadSetupDone"
+    static let trackpadPrompted = "trackpadAccessibilityPrompted"
+    static let appearance = "appearance"
 }
 
 @MainActor

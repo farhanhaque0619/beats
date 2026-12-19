@@ -43,6 +43,7 @@ struct ContentView: View {
         case .some(Page.display): DisplayView()
         case .some(Page.performance): PerformanceView()
         case .some(Page.tools): ToolsView()
+        case .some(Page.trackpad): TrackpadView()
         case .some(SoundModel.appsSelectionID): AppsView()
         case .some(SoundModel.groupSelectionID): GroupView()
         case let id? where model.profile(id: id) != nil: ProfileDetailView(profileID: id)
@@ -60,6 +61,7 @@ private struct Sidebar: View {
     @EnvironmentObject private var model: SoundModel
     @EnvironmentObject private var displays: DisplayManager
     @EnvironmentObject private var tools: ToolsManager
+    @EnvironmentObject private var trackpad: TrackpadManager
     @AppStorage("sidebarSoundExpanded") private var soundExpanded = true
     @AppStorage("sidebarSavedExpanded") private var savedExpanded = false
 
@@ -96,12 +98,24 @@ private struct Sidebar: View {
                 NavRow(title: "Performance", symbol: "gauge.with.dots.needle.50percent", subtitle: "CPU, memory, heat, battery").tag(Page.performance)
                 NavRow(title: "Tools", symbol: "wrench.and.screwdriver", subtitle: tools.isKeepingAwake ? "Keeping your Mac awake" : "Keep awake, Finder, quick fixes").tag(Page.tools)
             }
+            Section("Input") {
+                NavRow(title: "Trackpad", symbol: TrackpadUI.symbol, subtitle: trackpadSubtitle).tag(Page.trackpad)
+            }
         }
         .listStyle(.sidebar)
         .animation(.smooth(duration: 0.3), value: model.connectedOtherProfiles.map(\.id))
         .safeAreaInset(edge: .bottom) {
             EngineFooter()
                 .padding(10)
+        }
+    }
+
+    private var trackpadSubtitle: String {
+        switch trackpad.status {
+        case .active: "Edges and corners on"
+        case .off: "Edges and corners as controls"
+        case .needsPermission: "Needs permission"
+        case .unavailable, .noDevice: trackpad.statusTitle
         }
     }
 

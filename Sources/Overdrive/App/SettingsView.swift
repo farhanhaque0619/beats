@@ -12,6 +12,8 @@ struct SettingsView: View {
                 .tabItem { Label("Sound", systemImage: "slider.vertical.3") }
             DisplaySettings()
                 .tabItem { Label("Display", systemImage: "sun.max") }
+            TrackpadSettingsTab()
+                .tabItem { Label("Trackpad", systemImage: TrackpadUI.symbol) }
             UpdateSettings()
                 .tabItem { Label("Updates", systemImage: "arrow.down.circle") }
             AboutSettings()
@@ -29,6 +31,7 @@ private struct GeneralSettings: View {
     @AppStorage(SettingsKey.openWindowAtLaunch) private var openWindowAtLaunch = true
     @AppStorage(SettingsKey.accentStyle) private var accentStyle = AccentStyle.system.rawValue
     @AppStorage(SettingsKey.menuBarStats) private var menuBarStats = false
+    @AppStorage(SettingsKey.appearance) private var appearance = AppAppearance.system.rawValue
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginItemNeedsApproval = SMAppService.mainApp.status == .requiresApproval
     @State private var loginItemError: String?
@@ -57,6 +60,12 @@ private struct GeneralSettings: View {
             }
 
             Section {
+                Picker("Appearance", selection: $appearance) {
+                    ForEach(AppAppearance.allCases) { option in
+                        Text(option.title).tag(option.rawValue)
+                    }
+                }
+                .onChange(of: appearance) { _, _ in AppAppearance.apply() }
                 Picker("Accent colour", selection: $accentStyle) {
                     ForEach(AccentStyle.allCases) { style in
                         Text(style.title).tag(style.rawValue)
@@ -185,6 +194,64 @@ private struct DisplaySettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+// MARK: - Trackpad
+
+private struct TrackpadSettingsTab: View {
+    @EnvironmentObject private var trackpad: TrackpadManager
+
+    var body: some View {
+        Form {
+            Section {
+                TrackpadSwitch(title: "Trackpad gestures")
+                LabeledContent("Status", value: trackpad.statusTitle)
+                LabeledContent("Accessibility") {
+                    if trackpad.hasAccessibility {
+                        Label("Allowed", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    } else {
+                        Button("Allow…") { trackpad.requestAccessibility() }
+                    }
+                }
+            } header: {
+                Text("General")
+            } footer: {
+                Text("Accessibility lets Overdrive press the volume, brightness and media keys and hold the pointer still. Touches are read on your Mac and never leave it.")
+            }
+
+            Section("Edges") {
+                TrackpadEdgeControls()
+                TrackpadMediaControls()
+            }
+
+            Section {
+                CornerPresetPicker(chips: false)
+                TrackpadCornerControls()
+            } header: {
+                Text("Corners")
+            } footer: {
+                Text("Double-tap inside a corner to run its action. A single tap is left alone.")
+            }
+
+            Section("Feel") {
+                TrackpadFeelControls()
+                TrackpadZoneControls()
+            }
+
+            Section("Avoid Accidental Touches") {
+                TrackpadAccidentControls()
+            }
+
+            Section("Behavior") {
+                TrackpadBehaviorControls()
+                TrackpadResetButton()
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { trackpad.beginViewing("settings") }
+        .onDisappear { trackpad.endViewing("settings") }
     }
 }
 

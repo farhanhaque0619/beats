@@ -27,6 +27,9 @@ jobs:
           xcodebuild -version
           swift --version
 
+      - name: Test gesture engine
+        run: swift test
+
       - name: Build Overdrive.app
         run: ./scripts/build-app.sh
 

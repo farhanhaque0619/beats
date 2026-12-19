@@ -22,6 +22,8 @@ struct MenuBarPanel: View {
             Divider()
             SystemSection()
             Divider()
+            TrackpadPanelSection()
+            Divider()
             QuickActions()
 
             if let release = updater.availableRelease {
@@ -397,7 +399,7 @@ private struct QuickToggle: View {
 
 // MARK: - Shared pieces
 
-private struct SectionLabel: View {
+struct SectionLabel: View {
     let text: String
     init(_ text: String) { self.text = text }
 

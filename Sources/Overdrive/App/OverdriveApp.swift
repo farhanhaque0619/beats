@@ -10,6 +10,7 @@ struct OverdriveApp: App {
     @StateObject private var displays = DisplayManager()
     @StateObject private var monitor = SystemMonitor()
     @StateObject private var tools = ToolsManager()
+    @StateObject private var trackpad = TrackpadManager()
     @AppStorage(SettingsKey.showMenuBarIcon) private var showMenuBarIcon = true
 
     init() {
@@ -20,7 +21,7 @@ struct OverdriveApp: App {
     var body: some Scene {
         Window("Overdrive", id: "main") {
             ContentView()
-                .environmentObjects(model, updater, battery, displays, monitor, tools)
+                .environmentObjects(model, updater, battery, displays, monitor, tools, trackpad)
                 .frame(minWidth: 940, minHeight: 700)
                 .task {
                     updater.checkIfDue()
@@ -29,16 +30,23 @@ struct OverdriveApp: App {
         }
         .defaultSize(width: 1080, height: 820)
         .windowToolbarStyle(.unified)
-        .commands { OverdriveCommands(model: model, displays: displays, tools: tools) }
+        .commands { OverdriveCommands(model: model, displays: displays, tools: tools, trackpad: trackpad) }
+
+        Window("Set Up Trackpad", id: TrackpadUI.setupWindowID) {
+            TrackpadSetupView()
+                .environmentObjects(model, updater, battery, displays, monitor, tools, trackpad)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
 
         Settings {
             SettingsView()
-                .environmentObjects(model, updater, battery, displays, monitor, tools)
+                .environmentObjects(model, updater, battery, displays, monitor, tools, trackpad)
         }
 
         MenuBarExtra(isInserted: $showMenuBarIcon) {
             MenuBarPanel()
-                .environmentObjects(model, updater, battery, displays, monitor, tools)
+                .environmentObjects(model, updater, battery, displays, monitor, tools, trackpad)
                 .task {
                     updater.checkIfDue()
                     appDelegate.displays = displays
@@ -46,6 +54,8 @@ struct OverdriveApp: App {
         } label: {
             MenuBarLabel()
                 .environmentObject(monitor)
+                .environmentObject(tools)
+                .environmentObject(trackpad)
         }
         .menuBarExtraStyle(.window)
     }
@@ -54,7 +64,8 @@ struct OverdriveApp: App {
 extension View {
     func environmentObjects(
         _ model: SoundModel, _ updater: UpdateChecker, _ battery: BatteryMonitor,
-        _ displays: DisplayManager, _ monitor: SystemMonitor, _ tools: ToolsManager
+        _ displays: DisplayManager, _ monitor: SystemMonitor, _ tools: ToolsManager,
+        _ trackpad: TrackpadManager
     ) -> some View {
         environmentObject(model)
             .environmentObject(updater)
@@ -62,24 +73,34 @@ extension View {
             .environmentObject(displays)
             .environmentObject(monitor)
             .environmentObject(tools)
+            .environmentObject(trackpad)
     }
 }
 
-/// The menu bar icon, optionally with live CPU and temperature next to it.
+/// The menu bar icon, optionally with live CPU and temperature next to it. A muted microphone
+/// and trackpad gestures waiting for permission show up next to it.
 struct MenuBarLabel: View {
     @EnvironmentObject private var monitor: SystemMonitor
+    @EnvironmentObject private var tools: ToolsManager
+    @EnvironmentObject private var trackpad: TrackpadManager
     @AppStorage(SettingsKey.menuBarStats) private var showStats = false
 
     var body: some View {
-        Group {
+        HStack(spacing: 4) {
             if showStats {
                 let s = monitor.snapshot
-                HStack(spacing: 4) {
-                    Image(systemName: "gauge.with.dots.needle.50percent")
-                    Text(statsText(s)).monospacedDigit()
-                }
+                Image(systemName: "gauge.with.dots.needle.50percent")
+                Text(statsText(s)).monospacedDigit()
             } else {
                 Image(systemName: "slider.vertical.3")
+            }
+            if tools.isMicMuted {
+                Image(systemName: "mic.slash")
+                    .accessibilityLabel("Microphone muted")
+            }
+            if trackpad.status == .needsPermission {
+                Image(systemName: "exclamationmark.triangle")
+                    .accessibilityLabel("Trackpad gestures need permission")
             }
         }
         .onAppear { if showStats { monitor.start("menubar-label") } }
@@ -99,6 +120,8 @@ struct OverdriveCommands: Commands {
     let model: SoundModel
     let displays: DisplayManager
     let tools: ToolsManager
+    let trackpad: TrackpadManager
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         CommandMenu("Go") {
@@ -118,6 +141,8 @@ struct OverdriveCommands: Commands {
                 .keyboardShortcut("4", modifiers: .command)
             Button("Tools") { model.selectedProfileID = Page.tools }
                 .keyboardShortcut("5", modifiers: .command)
+            Button("Trackpad") { model.selectedProfileID = Page.trackpad }
+                .keyboardShortcut("6", modifiers: .command)
         }
         CommandMenu("Controls") {
             Button("Turn Equalizer On or Off") { model.toggleActiveEQ() }
@@ -137,6 +162,16 @@ struct OverdriveCommands: Commands {
             .keyboardShortcut("k", modifiers: [.command, .option])
             Button("Mute or Unmute Microphone") { tools.setMicMuted(!tools.isMicMuted) }
                 .keyboardShortcut("m", modifiers: [.command, .option])
+            Divider()
+            Button("Trackpad Gestures On or Off") {
+                if !trackpad.settings.isEnabled, trackpad.needsSetup {
+                    openTrackpadSetup(openWindow)
+                } else {
+                    trackpad.setEnabled(!trackpad.settings.isEnabled)
+                }
+            }
+            .keyboardShortcut("t", modifiers: [.command, .option])
+            .disabled(!trackpad.isSupported)
         }
     }
 }
@@ -145,6 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var displays: DisplayManager?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated { AppAppearance.apply() }
         let defaults = UserDefaults.standard
         if defaults.object(forKey: SettingsKey.showInDock) as? Bool == false {
             NSApp.setActivationPolicy(.accessory)

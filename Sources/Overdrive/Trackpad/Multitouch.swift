@@ -177,7 +177,7 @@ final class MultitouchBridge: @unchecked Sendable {
         } else {
             kind = .magicTrackpad
         }
-        return MultitouchDevice(id: id, kind: kind, surface: surface, hasActuator: Haptics.hasActuator(deviceID: id))
+        return MultitouchDevice(id: id, kind: kind, surface: surface, hasActuator: TrackpadHaptics.hasActuator(deviceID: id))
     }
 
     /// Family identifiers MultitouchSupport uses for the Magic Mouse generations.
@@ -230,7 +230,7 @@ final class MultitouchBridge: @unchecked Sendable {
 
 /// Ticks through the trackpad's Taptic Engine, using MultitouchSupport's actuator functions:
 /// the same ones the system uses for Force Touch clicks. Silent on hardware without one.
-final class Haptics: @unchecked Sendable {
+final class TrackpadHaptics: @unchecked Sendable {
     enum Tick {
         case step, wall, swipe, fire
     }

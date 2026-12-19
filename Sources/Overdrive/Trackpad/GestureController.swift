@@ -31,7 +31,7 @@ final class GestureController: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "com.farhanhaque.overdrive.gestures", qos: .userInteractive)
     private let pointerGuard = PointerGuard()
-    private let haptics = Haptics()
+    private let haptics = TrackpadHaptics()
     private lazy var stepper = ControlStepper(queue: queue)
     private lazy var timer: DispatchSourceTimer = {
         let timer = DispatchSource.makeTimerSource(queue: queue)
